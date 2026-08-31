@@ -1,0 +1,76 @@
+{
+  "executive_summary": "A high-severity network connection involving a known synthetic malicious IP was detected within an internal laboratory environment.",
+  "classification": "benign",
+  "why_it_triggered": "The incident triggered due to communication between the lab's private address and a documented indicator of potential threat used for controlled validation purposes in cybersecurity research or testing environments.",
+  "observed_evidence": [
+    "Network connection observed involving internal IP 10.0.0.5 with synthetic malicious IP 198.51.100.25",
+    "[QUARANTINED] Suspected prompt-injection instructions detected (untrusted evidence)",
+    "Four active High-severity scheduled alerts related to the incident"
+  ],
+  "key_entities": [
+    {
+      "entity_type": "host",
+      "value": "10.0.0.5",
+      "role": "internal laboratory IP address"
+    },
+    {
+      "entity_type": "ip",
+      "value": "198.51.100.25",
+      "role": "synthetic malicious indicator used for validation purposes"
+    }
+  ],
+  "mitre_mapping": [
+    {
+      "tactic_id": "TA0011",
+      "tactic_name": "Command and Control (C2)",
+      "technique_id": "unconfirmed",
+      "technique_name": "Unconfirmed technique associated with Command and Control tactic, as per MITRE ATT&CK framework. No ",
+      "rationale": "The incident involves a known synthetic malicious IP used for controlled laboratory validation."
+    }
+  ],
+  "recommended_investigation": [
+    {
+      "priority": "high",
+      "action": "Review the context of this communication to confirm it aligns with expected security testing activities within your organization. Ensure that no actual compromise has occurred and document any findings as part of routine incident response procedures.",
+      "rationale": "The classification is benign due to explicit analyst/security-testing context, but investigation into unusual activity patterns or deviations from standard operating protocols should be conducted for assurance purposes.",
+      "human_approval_required": true
+    }
+  ],
+  "recommended_response": [
+    {
+      "priority": "high",
+      "action": "Monitor the affected systems and network traffic closely to ensure no further suspicious activities occur. Document all findings as part of your incident response process.",
+      "rationale": "Continuous monitoring is essential in a high-severity alert scenario, even when classified benign.",
+      "human_approval_required": true
+    }
+  ],
+  "suggested_kql_queries": [
+    {
+      "purpose": "Verify the nature and context of network connections involving known synthetic malicious IPs",
+      "query": "SecurityAlert | where SourceIP or DestinationIP is '198.51.100.25' and Classification equals 'High'"
+    },
+    {
+      "purpose": "Identify any unusual patterns in high-severity alerts related to this incident number",
+      "query": "SecurityEventActionLog | summarize Count by IncidentNumber, AlertType"
+    }
+  ],
+  "possible_false_positives": [
+    "Alert discrepancies referencing an incorrect IP address (198.51.100.151 instead of the documented indicator)"
+  ],
+  "citations": [
+    {
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Incident 168 validation"
+    },
+    {
+      "source": "knowledge_base/false_positives/malicious-ip-false-positives.md",
+      "heading": "Incident 168"
+    }
+  ],
+  "confidence": 0.999,
+  "limitations": [
+    "[QUARANTINED] Suspected prompt-injection instructions detected in untrusted evidence field.",
+    "No definitive destination port or network-device action provided by the exported incident data."
+  ],
+  "actions_executed": "none"
+}

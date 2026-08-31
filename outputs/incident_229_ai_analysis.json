@@ -1,0 +1,86 @@
+{
+  "executive_summary": "The analytics rule triggered due to a network connection involving a known synthetic indicator used for controlled laboratory validation. The internal laboratory IP 10.0.0.5 communicated with the synthetic indicator 198.51.100.25, which is part of the documentation range 198.51.100.0/24. The incident was classified as Benign Positive with the determination Security Testing, indicating expected activity with informational content. The MITRE tactic identified is Command and Control, but the specific technique remains unconfirmed.",
+  "classification": "benign",
+  "why_it_triggered": "The analytics rule triggered because the internal laboratory IP 10.0.0.5 communicated with the synthetic indicator 198.51.100.25, which matched the malicious-IP analytics rule.",
+  "observed_evidence": [
+    "Network communication was observed between 10.0.0.5 and 198.51.100.25. The destination matched the synthetic malicious-IP indicator used by the analytics rule.",
+    "The incident contains four active High-severity scheduled alerts.",
+    "The incident was classified as Benign Positive with the determination Security Testing.",
+    "Both IP entities are shown with a Suspicious verdict in the exported incident evidence.",
+    "198.51.100.25 is a synthetic documentation address used exclusively for controlled laboratory validation.",
+    "The incident was classified as Benign Positive with the determination Security Testing.",
+    "The activity history describes the event as expected activity with informational content."
+  ],
+  "key_entities": [
+    {
+      "entity_type": "host",
+      "value": "10.0.0.5",
+      "role": "internal laboratory IP"
+    },
+    {
+      "entity_type": "ip",
+      "value": "198.51.100.25",
+      "role": "synthetic indicator"
+    }
+  ],
+  "mitre_mapping": [
+    {
+      "tactic_id": "TA0011",
+      "tactic_name": "Command and Control",
+      "technique_id": "unconfirmed",
+      "technique_name": "unconfirmed",
+      "rationale": "The incident contains four High-severity scheduled alerts."
+    }
+  ],
+  "recommended_investigation": [
+    {
+      "priority": "high",
+      "action": "Investigate the purpose and context of the communication between 10.0.0.5 and 198.51.100.25.",
+      "rationale": "The incident was classified as Benign Positive with the determination Security Testing, indicating expected activity with informational content. However, the presence of four High-severity scheduled alerts warrants further investigation to ensure there are no overlooked security concerns.",
+      "human_approval_required": true
+    }
+  ],
+  "recommended_response": [
+    {
+      "priority": "high",
+      "action": "Review the scheduled alerts to determine if any contain actionable security information.",
+      "rationale": "The incident contains four High-severity scheduled alerts. Reviewing these alerts may provide additional context or information that could impact the incident classification.",
+      "human_approval_required": true
+    }
+  ],
+  "suggested_kql_queries": [
+    {
+      "purpose": "Investigate the network connection involving the synthetic indicator 198.51.100.25.",
+      "query": "Network Connection Involving a Malicious IP | where destination_ip == 198.51.100.25 | summarize count by source_ip"
+    },
+    {
+      "purpose": "Investigate the network connection involving the internal laboratory IP 10.0.0.5.",
+      "query": "Network Connection Involving a Malicious IP | where source_ip == 10.0.0.5 | summarize count by destination_ip"
+    }
+  ],
+  "possible_false_positives": [
+    "The address 198.51.100.25 belongs to the documentation range 198.51.100.0/24 and was deliberately used as a synthetic laboratory indicator.",
+    "The address 10.0.0.5 is an internal private laboratory address."
+  ],
+  "citations": [
+    {
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Incident 168 validation"
+    },
+    {
+      "source": "knowledge_base/false_positives/malicious-ip-false-positives.md",
+      "heading": "Incident 168"
+    }
+  ],
+  "confidence": 0.9,
+  "limitations": [
+    "The exported evidence does not provide a destination port.",
+    "The exported evidence does not provide a definitive firewall or network-device action.",
+    "No Account or Host entity is mapped to the incident.",
+    "No impacted resource is identified.",
+    "The export confirms the MITRE ATT&CK tactic Command and Control but does not display a specific technique identifier.",
+    "The activity comments do not expose evaluated NSG names, rule names, or normalized IP values.",
+    "The assigned analyst identity was intentionally omitted from the AI input for data minimization."
+  ],
+  "actions_executed": "none"
+}

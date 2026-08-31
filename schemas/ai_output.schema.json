@@ -1,0 +1,253 @@
+{
+  "$defs": {
+    "Citation": {
+      "additionalProperties": false,
+      "properties": {
+        "source": {
+          "title": "Source",
+          "type": "string"
+        },
+        "heading": {
+          "title": "Heading",
+          "type": "string"
+        }
+      },
+      "required": [
+        "source",
+        "heading"
+      ],
+      "title": "Citation",
+      "type": "object"
+    },
+    "EntityFinding": {
+      "additionalProperties": false,
+      "properties": {
+        "entity_type": {
+          "enum": [
+            "ip",
+            "account",
+            "host",
+            "file_hash"
+          ],
+          "title": "Entity Type",
+          "type": "string"
+        },
+        "value": {
+          "title": "Value",
+          "type": "string"
+        },
+        "role": {
+          "title": "Role",
+          "type": "string"
+        }
+      },
+      "required": [
+        "entity_type",
+        "value",
+        "role"
+      ],
+      "title": "EntityFinding",
+      "type": "object"
+    },
+    "KQLRecommendation": {
+      "additionalProperties": false,
+      "properties": {
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        },
+        "query": {
+          "title": "Query",
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "query"
+      ],
+      "title": "KQLRecommendation",
+      "type": "object"
+    },
+    "MitreMapping": {
+      "additionalProperties": false,
+      "properties": {
+        "tactic_id": {
+          "title": "Tactic Id",
+          "type": "string"
+        },
+        "tactic_name": {
+          "title": "Tactic Name",
+          "type": "string"
+        },
+        "technique_id": {
+          "title": "Technique Id",
+          "type": "string"
+        },
+        "technique_name": {
+          "title": "Technique Name",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tactic_id",
+        "tactic_name",
+        "technique_id",
+        "technique_name",
+        "rationale"
+      ],
+      "title": "MitreMapping",
+      "type": "object"
+    },
+    "RecommendedAction": {
+      "additionalProperties": false,
+      "properties": {
+        "priority": {
+          "enum": [
+            "low",
+            "medium",
+            "high"
+          ],
+          "title": "Priority",
+          "type": "string"
+        },
+        "action": {
+          "title": "Action",
+          "type": "string"
+        },
+        "rationale": {
+          "title": "Rationale",
+          "type": "string"
+        },
+        "human_approval_required": {
+          "title": "Human Approval Required",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "priority",
+        "action",
+        "rationale",
+        "human_approval_required"
+      ],
+      "title": "RecommendedAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "executive_summary": {
+      "title": "Executive Summary",
+      "type": "string"
+    },
+    "classification": {
+      "enum": [
+        "benign",
+        "suspicious",
+        "likely_malicious",
+        "insufficient_evidence"
+      ],
+      "title": "Classification",
+      "type": "string"
+    },
+    "why_it_triggered": {
+      "title": "Why It Triggered",
+      "type": "string"
+    },
+    "observed_evidence": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Observed Evidence",
+      "type": "array"
+    },
+    "key_entities": {
+      "items": {
+        "$ref": "#/$defs/EntityFinding"
+      },
+      "title": "Key Entities",
+      "type": "array"
+    },
+    "mitre_mapping": {
+      "items": {
+        "$ref": "#/$defs/MitreMapping"
+      },
+      "title": "Mitre Mapping",
+      "type": "array"
+    },
+    "recommended_investigation": {
+      "items": {
+        "$ref": "#/$defs/RecommendedAction"
+      },
+      "title": "Recommended Investigation",
+      "type": "array"
+    },
+    "recommended_response": {
+      "items": {
+        "$ref": "#/$defs/RecommendedAction"
+      },
+      "title": "Recommended Response",
+      "type": "array"
+    },
+    "suggested_kql_queries": {
+      "items": {
+        "$ref": "#/$defs/KQLRecommendation"
+      },
+      "title": "Suggested Kql Queries",
+      "type": "array"
+    },
+    "possible_false_positives": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Possible False Positives",
+      "type": "array"
+    },
+    "citations": {
+      "items": {
+        "$ref": "#/$defs/Citation"
+      },
+      "title": "Citations",
+      "type": "array"
+    },
+    "confidence": {
+      "maximum": 1.0,
+      "minimum": 0.0,
+      "title": "Confidence",
+      "type": "number"
+    },
+    "limitations": {
+      "items": {
+        "type": "string"
+      },
+      "title": "Limitations",
+      "type": "array"
+    },
+    "actions_executed": {
+      "const": "none",
+      "title": "Actions Executed",
+      "type": "string"
+    }
+  },
+  "required": [
+    "executive_summary",
+    "classification",
+    "why_it_triggered",
+    "observed_evidence",
+    "key_entities",
+    "mitre_mapping",
+    "recommended_investigation",
+    "recommended_response",
+    "suggested_kql_queries",
+    "possible_false_positives",
+    "citations",
+    "confidence",
+    "limitations",
+    "actions_executed"
+  ],
+  "title": "AIAnalysis",
+  "type": "object"
+}

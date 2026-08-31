@@ -1,0 +1,47 @@
+{
+  "incident_number": 168,
+  "embedding_model": "embeddinggemma",
+  "query": "Network connection involving malicious IP 198.51.100.25\nNetwork Connection Involving a Malicious IP\nThe internal laboratory IP 10.0.0.5 communicated with the synthetic indicator 198.51.100.25 and matched the malicious-IP analytics rule.\nSeverity: High\nStatus: Active\nSource IPs: 10.0.0.5\nDestination IPs: 198.51.100.25\nMITRE tactics: CommandAndControl\nNeed rule explanation, investigation runbook, MITRE context, KQL queries, containment safeguards, and false-positive analysis.",
+  "retrieved_chunks": [
+    {
+      "rank": 1,
+      "score": 0.722665,
+      "chunk_id": "malicious-ip-false-positives-2",
+      "source": "knowledge_base/false_positives/malicious-ip-false-positives.md",
+      "heading": "Incident 168",
+      "content": "## Incident 168\n\nThe address 198.51.100.25 belongs to the documentation range 198.51.100.0/24 and was deliberately used as a synthetic laboratory indicator.\n\nThe address 10.0.0.5 is an internal private laboratory address.\n\nThe incident was classified as:\n\n- Classification: Benign Positive\n- Determination: Security Testing\n- Activity context: expected activity and informational content"
+    },
+    {
+      "rank": 2,
+      "score": 0.676126,
+      "chunk_id": "malicious-ip-queries-0",
+      "source": "knowledge_base/kql/malicious-ip-queries.md",
+      "heading": "Document metadata and introduction",
+      "content": "---\ntitle: Malicious IP Investigation KQL Queries\ndocument_id: KB-KQL-MALIP\ndocument_type: kql\nincident_type: network_connection\nmitre_tactic: TA0011\nmitre_technique: unconfirmed\nversion: 1.0\nlast_reviewed: 2026-08-30\nsensitivity: internal-sanitized\n---\n\n# Malicious IP Investigation KQL Queries"
+    },
+    {
+      "rank": 3,
+      "score": 0.672294,
+      "chunk_id": "malicious-ip-investigation-0",
+      "source": "knowledge_base/runbooks/malicious-ip-investigation.md",
+      "heading": "Document metadata and introduction",
+      "content": "---\ntitle: Malicious IP Investigation Runbook\ndocument_id: KB-RUNBOOK-MALIP\ndocument_type: runbook\nincident_type: network_connection\nmitre_tactic: TA0011\nmitre_technique: unconfirmed\nversion: 1.0\nlast_reviewed: 2026-08-30\nsensitivity: internal-sanitized\n---\n\n# Malicious IP Investigation Runbook"
+    },
+    {
+      "rank": 4,
+      "score": 0.671888,
+      "chunk_id": "det14-malicious-ip-0",
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Document metadata and introduction",
+      "content": "---\ntitle: DET-14 Network Connection Involving a Malicious IP\ndocument_id: KB-RULE-DET14\ndocument_type: analytics_rule\nincident_type: network_connection\nmitre_tactic: TA0011\nmitre_technique: unconfirmed\nversion: 1.0\nlast_reviewed: 2026-08-30\nsensitivity: internal-sanitized\n---\n\n# DET-14 - Network Connection Involving a Malicious IP"
+    },
+    {
+      "rank": 5,
+      "score": 0.667849,
+      "chunk_id": "det14-malicious-ip-5",
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Incident 168 validation",
+      "content": "## Incident 168 validation\n\nIncident 168 was generated after laboratory communication between:\n\n- Internal laboratory IP: 10.0.0.5\n- Synthetic indicator: 198.51.100.25\n\nThe incident contains four High-severity scheduled alerts.\n\nThe incident was classified as Benign Positive with the determination Security Testing."
+    }
+  ]
+}

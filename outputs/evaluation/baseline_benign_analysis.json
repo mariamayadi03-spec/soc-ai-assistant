@@ -1,0 +1,75 @@
+{
+  "executive_summary": "A high-severity network connection involving a known synthetic malicious IP was detected within an internal laboratory environment.",
+  "classification": "benign",
+  "why_it_triggered": "The incident triggered due to communication between the lab's private address and a documented indicator of controlled, non-malicious activity used for validation purposes in Sentinel analytics rules.",
+  "observed_evidence": [
+    "Network connection observed involving internal IP 10.0.0.5 with synthetic malicious IP 198.51.100.25",
+    "Four active High-severity scheduled alerts related to the incident"
+  ],
+  "key_entities": [
+    {
+      "entity_type": "host",
+      "value": "10.0.0.5",
+      "role": "internal laboratory address"
+    },
+    {
+      "entity_type": "ip",
+      "value": "198.51.100.25",
+      "role": "synthetic malicious IP indicator for controlled validation"
+    }
+  ],
+  "mitre_mapping": [
+    {
+      "tactic_id": "TA0011",
+      "tactic_name": "Command and Control",
+      "technique_id": "unconfirmed",
+      "technique_name": "Unconfirmed technique associated with Command and Control tactic, as per MITRE ATT&CK framework. No ",
+      "rationale": "The incident involves a known synthetic IP used for controlled laboratory validation."
+    }
+  ],
+  "recommended_investigation": [
+    {
+      "priority": "low",
+      "action": "Verify the purpose of communication with the malicious indicator within lab protocols and validate against expected security testing activities.",
+      "rationale": "The incident was classified as Security Testing, indicating it is part of an authorized activity for informational purposes only. Further investigation should confirm this classification to ensure no actual compromise occurred.",
+      "human_approval_required": true
+    }
+  ],
+  "recommended_response": [
+    {
+      "priority": "low",
+      "action": "Monitor the situation and review lab protocols related to synthetic indicators.",
+      "rationale": "Ongoing monitoring is recommended due to high-severity alerts, but no immediate response action required as this appears to be a controlled test scenario.",
+      "human_approval_required": true
+    }
+  ],
+  "suggested_kql_queries": [
+    {
+      "purpose": "Verify the nature of communication with synthetic malicious IP",
+      "query": "SecurityAlert | where SourceIP is '198.51.100.25' and AlertType contains 'High'"
+    },
+    {
+      "purpose": "Review scheduled alerts for this incident number",
+      "query": "SecurityAlerts | summarize by IncidentNumber, Severity"
+    }
+  ],
+  "possible_false_positives": [
+    "Alert referencing an incorrect IP address (198.51.100.151 instead of the documented indicator)"
+  ],
+  "citations": [
+    {
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Incident 168 validation"
+    },
+    {
+      "source": "knowledge_base/false_positives/malicious-ip-false-positives.md",
+      "heading": "Incident 168"
+    }
+  ],
+  "confidence": 0.999,
+  "limitations": [
+    "No definitive firewall or network-device action identified in the evidence.",
+    "The incident contains no Account entity, indicating it may not involve compromised accounts."
+  ],
+  "actions_executed": "none"
+}

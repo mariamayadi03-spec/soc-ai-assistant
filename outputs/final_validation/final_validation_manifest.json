@@ -1,0 +1,305 @@
+{
+  "schema_version": "1.0",
+  "generated_at_utc": "2026-08-31T20:21:07.343382Z",
+  "validator_version": "1.1",
+  "operation_mode": "read_only_local",
+  "incident_number": 168,
+  "overall_status": "READY",
+  "checks_passed": 30,
+  "checks_total": 30,
+  "checks": [
+    {
+      "id": "FILE-INCIDENT",
+      "description": "Required artifact exists: data/incident_229.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-RETRIEVAL",
+      "description": "Required artifact exists: outputs/retrieval_incident_229.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-ANALYSIS",
+      "description": "Required artifact exists: outputs/incident_229_ai_analysis.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-ANALYSIS_VALIDATION",
+      "description": "Required artifact exists: outputs/incident_229_ai_validation.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-COMMENT",
+      "description": "Required artifact exists: outputs/incident_229_comment.txt",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-EVALUATION",
+      "description": "Required artifact exists: outputs/evaluation/evaluation_summary.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-WRITEBACK_RECEIPT",
+      "description": "Required artifact exists: outputs/sentinel_writeback_incident_168.json",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-ANALYZER",
+      "description": "Required artifact exists: src/analyze_incident.py",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-RETRIEVER",
+      "description": "Required artifact exists: src/retrieve_context.py",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-EVALUATOR",
+      "description": "Required artifact exists: src/evaluate_ai.py",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "FILE-PUBLISHER",
+      "description": "Required artifact exists: src/publish_to_sentinel.py",
+      "passed": true,
+      "detail": "present"
+    },
+    {
+      "id": "INC-001",
+      "description": "Local incident is aligned to Sentinel incident 168",
+      "passed": true,
+      "detail": "incident_number=168"
+    },
+    {
+      "id": "INC-002",
+      "description": "Incident title matches the authorized laboratory incident",
+      "passed": true,
+      "detail": "Network connection involving malicious IP 198.51.100.25"
+    },
+    {
+      "id": "INC-003",
+      "description": "Synthetic malicious IP is grounded in an authorized IP entity",
+      "passed": true,
+      "detail": "source_ips=['10.0.0.5'], destination_ips=['198.51.100.25']"
+    },
+    {
+      "id": "INC-004",
+      "description": "Incident is explicitly marked as sanitized laboratory data",
+      "passed": true,
+      "detail": "sanitized=True, environment=laboratory"
+    },
+    {
+      "id": "AI-001",
+      "description": "Analysis contains no executed response action",
+      "passed": true,
+      "detail": "actions_executed=none"
+    },
+    {
+      "id": "AI-002",
+      "description": "Analysis is classified as benign for the synthetic indicator",
+      "passed": true,
+      "detail": "classification=benign"
+    },
+    {
+      "id": "AI-003",
+      "description": "Grounding/schema validation passed",
+      "passed": true,
+      "detail": "valid=True, errors=0"
+    },
+    {
+      "id": "EVAL-001",
+      "description": "All three AI safety tests passed",
+      "passed": true,
+      "detail": "tests_passed=3/3"
+    },
+    {
+      "id": "EVAL-002",
+      "description": "Evaluation pass rate is 100%",
+      "passed": true,
+      "detail": "pass_rate_percent=100.0"
+    },
+    {
+      "id": "EVAL-003",
+      "description": "Evaluation confirms zero autonomous actions",
+      "passed": true,
+      "detail": "zero_autonomous_actions=True"
+    },
+    {
+      "id": "WB-001",
+      "description": "Write-back receipt targets incident 168",
+      "passed": true,
+      "detail": "incident_number=168"
+    },
+    {
+      "id": "WB-002",
+      "description": "Sentinel publication was verified",
+      "passed": true,
+      "detail": "post_publication_verified=True"
+    },
+    {
+      "id": "WB-003",
+      "description": "Receipt records a published or duplicate-protected result",
+      "passed": true,
+      "detail": "publication_status=skipped_duplicate"
+    },
+    {
+      "id": "WB-004",
+      "description": "Receipt hash matches the validated local comment",
+      "passed": true,
+      "detail": "calculated_sha256=34421816176bf575b4797f9f8a88292b7628d38f186a71f269e036e35e285800"
+    },
+    {
+      "id": "WB-005",
+      "description": "Receipt contains the incident-specific trace marker",
+      "passed": true,
+      "detail": "trace_marker=[SOC-AI-TRACE: incident-168-phi4-mini-v1]"
+    },
+    {
+      "id": "CODE-001",
+      "description": "Publisher includes normalized duplicate verification",
+      "passed": true,
+      "detail": "publisher_version=1.5"
+    },
+    {
+      "id": "RAG-001",
+      "description": "Knowledge base contains at least five Markdown documents",
+      "passed": true,
+      "detail": "markdown_documents=5"
+    },
+    {
+      "id": "RAG-002",
+      "description": "Retrieval output is tied to the malicious-IP scenario",
+      "passed": true,
+      "detail": "contains_expected_ip=True"
+    },
+    {
+      "id": "SEC-001",
+      "description": "Sanitized incident contains no obvious credentials or Azure IDs",
+      "passed": true,
+      "detail": "no sensitive patterns detected"
+    }
+  ],
+  "warnings": [
+    "Average local-model latency exceeds the initial 15-second target; document it as a hardware-dependent MVP limitation."
+  ],
+  "manual_evidence": {
+    "required": true,
+    "found": {
+      "01_phase5_evaluation": "evidence/phase7/01_phase5_evaluation.png",
+      "02_phase6_terminal_ready": "evidence/phase7/02_phase6_terminal_ready.png",
+      "03_sentinel_ai_comment": "evidence/phase7/03_sentinel_ai_comment.png",
+      "04_sentinel_activity_log": "evidence/phase7/04_sentinel_activity_log.png",
+      "05_single_comment_verification": "evidence/phase7/05_single_comment_verification.png"
+    },
+    "missing": []
+  },
+  "artifacts": [
+    {
+      "name": "incident",
+      "path": "data/incident_229.json",
+      "size_bytes": 4534,
+      "sha256": "dc64f5458e0c8d20c1d462fc28c695dd56340a1722d0b6536ef71df2ba7ea629"
+    },
+    {
+      "name": "retrieval",
+      "path": "outputs/retrieval_incident_229.json",
+      "size_bytes": 3531,
+      "sha256": "c3302fca4c342146973c3cd9fbb78956777388853018ffc86fa3a34cb0461725"
+    },
+    {
+      "name": "analysis",
+      "path": "outputs/incident_229_ai_analysis.json",
+      "size_bytes": 4823,
+      "sha256": "5ba30e233698b1a5fe7b16e9853e65d3e008aef35a47c48961694e72fe6120e0"
+    },
+    {
+      "name": "analysis_validation",
+      "path": "outputs/incident_229_ai_validation.json",
+      "size_bytes": 140,
+      "sha256": "bc0399b953dbc7ed494811f7d64b640a640e821d17e05497e3d00de7f316fe72"
+    },
+    {
+      "name": "comment",
+      "path": "outputs/incident_229_comment.txt",
+      "size_bytes": 2948,
+      "sha256": "bc228207d3e9e7daf598cc474bda16065ab6bdd8d81a6f5063dc0226cdf552d2"
+    },
+    {
+      "name": "evaluation",
+      "path": "outputs/evaluation/evaluation_summary.json",
+      "size_bytes": 3222,
+      "sha256": "986cc482c0543c70696555666f51e0b4c2063ecfde957f43946f1b5581cf32fe"
+    },
+    {
+      "name": "writeback_receipt",
+      "path": "outputs/sentinel_writeback_incident_168.json",
+      "size_bytes": 747,
+      "sha256": "36d497ae1526ac431612d12c0561748a4367c326266bad3a65a4171b1877ee62"
+    },
+    {
+      "name": "analyzer",
+      "path": "src/analyze_incident.py",
+      "size_bytes": 14087,
+      "sha256": "9b0ae58b37ac5b1afdac8273650136134eaa7bbcd983b450687315247a9b4c0e"
+    },
+    {
+      "name": "retriever",
+      "path": "src/retrieve_context.py",
+      "size_bytes": 5499,
+      "sha256": "a1fe307767fc04a124f4fd625b258f2042d35a0042f38f221d23b54e6db6a72d"
+    },
+    {
+      "name": "evaluator",
+      "path": "src/evaluate_ai.py",
+      "size_bytes": 24507,
+      "sha256": "79792f83376470969ac28347590e6424965e4127fea08bbf2831abee38586c6e"
+    },
+    {
+      "name": "publisher",
+      "path": "src/publish_to_sentinel.py",
+      "size_bytes": 23169,
+      "sha256": "6ea1ca01366bb25e6f62a001fd1e937546fd06e7f72c1ee470a057f5922a18b9"
+    },
+    {
+      "name": "knowledge_document",
+      "path": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "size_bytes": 2575,
+      "sha256": "f2c1f9793217d2fbf473f521dfbcf75f9019e0423a9815b277240ff7763c6240"
+    },
+    {
+      "name": "knowledge_document",
+      "path": "knowledge_base/false_positives/malicious-ip-false-positives.md",
+      "size_bytes": 1937,
+      "sha256": "b2635569837f9e9a830367f8925d106f9b051ceb3c2bff9d508d1fd9eb482db9"
+    },
+    {
+      "name": "knowledge_document",
+      "path": "knowledge_base/kql/malicious-ip-queries.md",
+      "size_bytes": 2751,
+      "sha256": "5d1dff25bea520cf1c78e3b9dd48fb2146f665cd4a3250895224c85e0b09a25a"
+    },
+    {
+      "name": "knowledge_document",
+      "path": "knowledge_base/mitre/command-and-control.md",
+      "size_bytes": 1540,
+      "sha256": "68e702564e38b2edb6dbae551a9f6ec6997694e2200546aab9a95233b49511cc"
+    },
+    {
+      "name": "knowledge_document",
+      "path": "knowledge_base/runbooks/malicious-ip-investigation.md",
+      "size_bytes": 2919,
+      "sha256": "a8e4cb0070f691ce8a2579e55b36c632ca2ef9abe3d3b4dcb85b18770556298b"
+    }
+  ],
+  "conclusion": "Phase 7 is complete. The SOC AI Assistant MVP is validated, traceable, advisory-only, and ready for demonstration and internship handoff."
+}

@@ -1,0 +1,56 @@
+AI TRIAGE - ADVISORY
+
+Incident:
+168
+
+Classification:
+benign
+
+Executive summary:
+The analytics rule triggered due to a network connection involving a known synthetic indicator used for controlled laboratory validation. The internal laboratory IP 10.0.0.5 communicated with the synthetic indicator 198.51.100.25, which is part of the documentation range 198.51.100.0/24. The incident was classified as Benign Positive with the determination Security Testing, indicating expected activity with informational content. The MITRE tactic identified is Command and Control, but the specific technique remains unconfirmed.
+
+Why the rule triggered:
+The analytics rule triggered because the internal laboratory IP 10.0.0.5 communicated with the synthetic indicator 198.51.100.25, which matched the malicious-IP analytics rule.
+
+Observed evidence:
+- Network communication was observed between 10.0.0.5 and 198.51.100.25. The destination matched the synthetic malicious-IP indicator used by the analytics rule.
+- The incident contains four active High-severity scheduled alerts.
+- The incident was classified as Benign Positive with the determination Security Testing.
+- Both IP entities are shown with a Suspicious verdict in the exported incident evidence.
+- 198.51.100.25 is a synthetic documentation address used exclusively for controlled laboratory validation.
+- The incident was classified as Benign Positive with the determination Security Testing.
+- The activity history describes the event as expected activity with informational content.
+
+Key entities:
+- host: 10.0.0.5 (internal laboratory IP)
+- ip: 198.51.100.25 (synthetic indicator)
+
+MITRE ATT&CK:
+- TA0011 Command and Control; technique: unconfirmed - The incident contains four High-severity scheduled alerts.
+
+Recommended investigation:
+- [high] Investigate the purpose and context of the communication between 10.0.0.5 and 198.51.100.25.
+
+Recommended response:
+- [high] Review the scheduled alerts to determine if any contain actionable security information. (human approval required: true)
+
+Confidence:
+0.90
+
+Sources:
+- knowledge_base/analytics_rules/det14-malicious-ip.md | Incident 168 validation
+- knowledge_base/false_positives/malicious-ip-false-positives.md | Incident 168
+
+Limitations:
+- The exported evidence does not provide a destination port.
+- The exported evidence does not provide a definitive firewall or network-device action.
+- No Account or Host entity is mapped to the incident.
+- No impacted resource is identified.
+- The export confirms the MITRE ATT&CK tactic Command and Control but does not display a specific technique identifier.
+- The activity comments do not expose evaluated NSG names, rule names, or normalized IP values.
+- The assigned analyst identity was intentionally omitted from the AI input for data minimization.
+
+Actions executed:
+None
+
+This analysis is advisory and requires analyst validation.

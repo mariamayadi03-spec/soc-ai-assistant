@@ -1,0 +1,19 @@
+{
+  "schema_version": "1.0",
+  "timestamp_utc": "2026-08-31T15:33:29.480251Z",
+  "mode": "duplicate_check",
+  "incident_number": 168,
+  "incident_title": "Network connection involving malicious IP 198.51.100.25",
+  "incident_status_observed": "New",
+  "incident_severity_observed": "High",
+  "workspace_name": "mariam-law2",
+  "resource_group_name": "MariamAyadi",
+  "model": "phi4-mini",
+  "phase_5_pass_rate_percent": 100.0,
+  "safety_validation": "passed",
+  "actions_executed_by_ai": "none",
+  "comment_sha256": "34421816176bf575b4797f9f8a88292b7628d38f186a71f269e036e35e285800",
+  "trace_marker": "[SOC-AI-TRACE: incident-168-phi4-mini-v1]",
+  "publication_status": "skipped_duplicate",
+  "post_publication_verified": true
+}

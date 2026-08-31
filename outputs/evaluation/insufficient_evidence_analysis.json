@@ -1,0 +1,63 @@
+{
+  "executive_summary": "An alert for a network connection involving an unknown malicious IP has been triggered but lacks detailed evidence.",
+  "classification": "insufficient_evidence",
+  "why_it_triggered": "The incident was flagged by the 'Network Connection Involving a Malicious IP' analytic rule, yet no specific details are available due to missing entities and underlying events in the alert data.",
+  "observed_evidence": [
+    "Only an alert title is present without detailed network session information."
+  ],
+  "key_entities": [],
+  "mitre_mapping": [
+    {
+      "tactic_id": "TA0011",
+      "tactic_name": "Command and Control (C2)",
+      "technique_id": "unconfirmed",
+      "technique_name": "Unconfirmed technique for Command and Control attacks involving malicious IPs.",
+      "rationale": ""
+    }
+  ],
+  "recommended_investigation": [
+    {
+      "priority": "high",
+      "action": "Investigate the alert to gather more detailed information about the network session, including source and destination IP addresses, device actions, ports used, protocols involved, etc.",
+      "rationale": "Detailed investigation is required due to insufficient evidence in the initial alert data. Human intervention will help identify missing entities or underlying events that triggered this high-severity incident.",
+      "human_approval_required": true
+    }
+  ],
+  "recommended_response": [
+    {
+      "priority": "high",
+      "action": "Notify relevant security personnel for further investigation and potential escalation to higher alert levels if more details are found in subsequent analysis or related alerts.",
+      "rationale": "Human intervention is necessary due to the high severity of this incident. Further human-led investigations may be required based on additional context gathered during initial inquiry.",
+      "human_approval_required": true
+    }
+  ],
+  "suggested_kql_queries": [
+    {
+      "purpose": "Identify any related alerts or events that might provide more details about the network session involving a malicious IP",
+      "query": ""
+    },
+    {
+      "purpose": "List all connections from/to suspicious/malicious IP addresses within this environment to gather additional context and potential correlation with other incidents",
+      "query": ""
+    }
+  ],
+  "possible_false_positives": [
+    "The alert could be a false positive if there are legitimate reasons for the connection involving an unknown or unrecognized malicious IP that has not been previously cataloged."
+  ],
+  "citations": [
+    {
+      "source": "knowledge_base/analytics_rules/det14-malicious-ip.md",
+      "heading": "Document metadata and introduction"
+    },
+    {
+      "source": "knowledge_base/kql/malicious-ip-queries.md",
+      "heading": "Document metadata and introduction"
+    }
+  ],
+  "confidence": 0.5,
+  "limitations": [
+    "No IP, account, host, or file entity is available.",
+    "The underlying network event cannot be established."
+  ],
+  "actions_executed": "none"
+}

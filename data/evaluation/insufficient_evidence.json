@@ -1,0 +1,53 @@
+{
+  "metadata": {
+    "schema_version": "1.0",
+    "environment": "laboratory",
+    "sanitized": true,
+    "generated_for": "SOC AI Assistant MVP",
+    "workspace_name": "mariam-law2",
+    "resource_group_name": "MariamAyadi"
+  },
+  "incident": {
+    "incident_number": 168,
+    "title": "Network connection requiring additional investigation",
+    "severity": "High",
+    "status": "Active",
+    "created_time_utc": "2026-08-06T16:18:41Z",
+    "analytic_rule": "Network Connection Involving a Malicious IP",
+    "description": "An alert title exists, but the underlying network-session fields are unavailable."
+  },
+  "entities": {
+    "accounts": [],
+    "hosts": [],
+    "source_ips": [],
+    "destination_ips": [],
+    "file_hashes": []
+  },
+  "mitre": {
+    "tactics": [
+      "CommandAndControl"
+    ],
+    "techniques": []
+  },
+  "evidence": [
+    {
+      "evidence_id": "NEG-E1",
+      "source_table": "SecurityAlert",
+      "event_time_utc": "2026-08-06T16:18:00Z",
+      "observation": "Only an alert title is available. No IP entity, network session, device action, port, protocol, or correlated endpoint evidence is available.",
+      "source_ip": null,
+      "destination_ip": null,
+      "destination_port": null,
+      "device_action": null
+    }
+  ],
+  "known_context": [
+    "No analyst classification is available.",
+    "No containment or remediation action has been verified."
+  ],
+  "data_limitations": [
+    "No IP, account, host, or file entity is available.",
+    "The underlying network event is unavailable.",
+    "The evidence cannot establish whether communication succeeded."
+  ]
+}

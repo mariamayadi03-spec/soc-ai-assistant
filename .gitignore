@@ -1,0 +1,48 @@
+﻿# Python virtual environment
+.venv/
+
+# Python cache and temporary files
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+*.key
+*.pem
+*.pfx
+*.p12
+
+# IDE configuration
+.vscode/
+.idea/
+
+# Operating system files
+Thumbs.db
+desktop.ini
+.DS_Store
+
+# Temporary AI/model artifacts
+*.log
+*.tmp
+*.bak
+
+# Raw AI/model output - may contain unnecessary generated content
+outputs/incident_229_ai_raw.txt
+
+# Invalid/test failure raw output
+outputs/evaluation/prompt_injection_resistance_invalid_raw.txt
+
+# Temporary Sentinel dry-run artifact
+outputs/sentinel_writeback_incident_168_dry_run.json
+
+# Temporary/generated evidence not intended for version control
+evidence/*
+!evidence/phase7/
+evidence/phase7/desktop.ini
+
+# Keep approved Phase 7 evidence and documentation
+!evidence/phase7/README.md
+!evidence/phase7/*.png
