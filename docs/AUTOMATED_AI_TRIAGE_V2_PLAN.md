@@ -81,7 +81,7 @@ Sentinel incident created
   -> read-after-write verification, sanitized receipt, and message completion
 ```
 
-The new PB-03 dispatch action should be appended after `For_each`; all existing trigger and TI action definitions must remain unchanged. Its `runAfter` policy should be chosen explicitly. The recommended policy is to dispatch after any terminal `For_each` outcome and include only a nonauthoritative enrichment-status label, so a transient TI connector failure does not silently suppress AI triage. The worker must never treat that label as evidence and must retrieve the incident independently.
+The new PB-03 dispatch action should be appended after `For_each`; all existing trigger and TI action definitions must remain unchanged. Its `runAfter` policy should be chosen explicitly. The recommended policy is to dispatch after any terminal `For_each` outcome so a transient TI connector failure does not silently suppress AI triage. The dispatch message contains no TI result or analytics-rule claim. The worker must retrieve the incident and related alerts independently and treat Sentinel as authoritative.
 
 The local worker exposes no inbound endpoint. It initiates outbound TLS connections to Service Bus and Azure Resource Manager and uses local loopback access to Ollama.
 
@@ -106,13 +106,11 @@ The queue message is a notification and lookup key, not trusted incident evidenc
   "schema_version": "2.0",
   "event_type": "sentinel.incident.created",
   "source_playbook": "PB-03-Enrich-Threat-Intelligence",
-  "incident_resource_name": "<INCIDENT-RESOURCE-NAME>",
-  "incident_number": 0,
-  "analytic_rule_resource_name": "<APPROVED-ANALYTIC-RULE-RESOURCE-NAME>",
-  "enqueued_at_utc": "<RFC3339-UTC>",
-  "correlation_id": "<RANDOM-UUID>",
-  "idempotency_key": "<SHA256-OF-STABLE-INCIDENT-AND-POLICY-KEY>",
-  "pb03_enrichment_status": "succeeded|failed|skipped|timed_out"
+  "incident_resource_name": "11111111-2222-4333-8444-555555555555",
+  "incident_number": 168,
+  "enqueued_at_utc": "2026-09-02T12:30:00Z",
+  "correlation_id": "99999999-8888-4777-8666-555555555555",
+  "idempotency_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 }
 ```
 
@@ -122,7 +120,7 @@ Contract controls:
 - `incident_resource_name` is the final incident resource segment, not a full ARM resource ID. The worker constructs the REST path from untracked configuration.
 - `MessageId` equals `idempotency_key`. Service Bus duplicate detection protects send retries, but the worker remains idempotent because peek-lock delivery is at least once.
 - The idempotency key is deterministically derived from a stable workspace alias, incident resource name, and the fixed effect name `advisory-v2`. Do not use an access token, secret, tenant ID, or subscription ID in the key.
-- The worker must retrieve the incident and verify the related analytic-rule resource name against its local allowlist. The display title alone is not an authorization control.
+- The message does not carry an analytics-rule ID or TI enrichment status. The worker must retrieve the incident and related alerts from Sentinel and verify the authoritative related analytic-rule resource identity against its local allowlist. The display title alone is not an authorization control.
 - No incident description, alert evidence, entities, existing comments, email address, query result, or model text is sent through the queue.
 
 ## Local worker lifecycle

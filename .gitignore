@@ -1,5 +1,6 @@
 ﻿# Python virtual environment
 .venv/
+.tools/
 
 # Python cache and temporary files
 __pycache__/

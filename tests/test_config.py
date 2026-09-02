@@ -1,0 +1,72 @@
+from pathlib import Path
+
+import pytest
+
+from soc_ai.config import ConfigurationError, load_config
+
+
+def synthetic_environment() -> dict[str, str]:
+    return {
+        "SOC_AI_WORKSPACE_ALIAS": "synthetic-workspace",
+        "SOC_AI_RESOURCE_GROUP": "synthetic-resource-group",
+        "SOC_AI_WORKSPACE_NAME": "synthetic-sentinel-workspace",
+        "SOC_AI_SERVICE_BUS_NAMESPACE": "synthetic-service-bus",
+        "SOC_AI_QUEUE_NAME": "synthetic-ai-triage",
+        "SOC_AI_APPROVED_RULE_ID": "11111111-2222-4333-8444-555555555555",
+        "SOC_AI_CHAT_MODEL": "synthetic-chat-model",
+        "SOC_AI_EMBEDDING_MODEL": "synthetic-embedding-model",
+        "SOC_AI_OUTPUT_DIRECTORY": "runtime-test-output",
+    }
+
+
+def test_missing_configuration_variable_names_only_variable() -> None:
+    environment = synthetic_environment()
+    environment.pop("SOC_AI_QUEUE_NAME")
+
+    with pytest.raises(ConfigurationError) as error:
+        load_config(environment)
+
+    assert str(error.value) == "Missing configuration variable: SOC_AI_QUEUE_NAME"
+
+
+def test_empty_configuration_value_is_rejected_safely() -> None:
+    environment = synthetic_environment()
+    environment["SOC_AI_QUEUE_NAME"] = "   "
+
+    with pytest.raises(ConfigurationError) as error:
+        load_config(environment)
+
+    assert str(error.value) == "Invalid configuration variable: SOC_AI_QUEUE_NAME"
+
+
+@pytest.mark.parametrize("placeholder", ["CHANGE_ME", "<VALUE>"])
+def test_placeholder_configuration_value_is_rejected(placeholder: str) -> None:
+    environment = synthetic_environment()
+    environment["SOC_AI_QUEUE_NAME"] = placeholder
+
+    with pytest.raises(ConfigurationError) as error:
+        load_config(environment)
+
+    assert str(error.value) == "Invalid configuration variable: SOC_AI_QUEUE_NAME"
+
+
+def test_successful_configuration_loading_uses_synthetic_values() -> None:
+    config = load_config(synthetic_environment())
+
+    assert config.workspace_alias == "synthetic-workspace"
+    assert config.resource_group == "synthetic-resource-group"
+    assert config.workspace_name == "synthetic-sentinel-workspace"
+    assert config.service_bus_namespace == "synthetic-service-bus"
+    assert config.queue_name == "synthetic-ai-triage"
+    assert config.approved_rule_id == "11111111-2222-4333-8444-555555555555"
+    assert config.chat_model == "synthetic-chat-model"
+    assert config.embedding_model == "synthetic-embedding-model"
+    assert config.output_directory == Path("runtime-test-output")
+
+
+def test_configuration_representation_does_not_disclose_values() -> None:
+    config = load_config(synthetic_environment())
+
+    representation = repr(config)
+    assert representation == "AutomationConfig()"
+    assert "synthetic" not in representation
