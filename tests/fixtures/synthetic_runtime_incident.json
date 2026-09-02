@@ -1,0 +1,41 @@
+{
+  "incident_resource_name": "11111111-2222-4333-8444-555555555555",
+  "incident_number": 168,
+  "workspace_alias": "synthetic-workspace",
+  "title": "Network connection involving a synthetic malicious IP",
+  "description": "A synthetic network connection requires analyst review.",
+  "severity": "High",
+  "status": "New",
+  "created_time_utc": "2026-09-02T14:30:00+02:00",
+  "analytic_rule_resource_names": [
+    "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+  ],
+  "accounts": ["synthetic-user"],
+  "hosts": ["synthetic-host"],
+  "source_ips": ["198.51.100.25"],
+  "destination_ips": ["10.0.0.5"],
+  "file_hashes": [
+    "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  ],
+  "evidence": [
+    {
+      "evidence_id": "SYN-E1",
+      "source_table": "SyntheticNetworkEvents",
+      "event_time_utc": "2026-09-02T12:29:00Z",
+      "observation": "The synthetic host contacted the documentation IP over TCP port 443.",
+      "source_ip": "10.0.0.5",
+      "destination_ip": "198.51.100.25",
+      "destination_port": 443,
+      "device_action": "Allowed",
+      "commands": [],
+      "urls": [],
+      "comments": []
+    }
+  ],
+  "known_context": [
+    "The addresses are reserved for documentation and laboratory testing."
+  ],
+  "data_limitations": [
+    "No packet payload is available."
+  ]
+}
