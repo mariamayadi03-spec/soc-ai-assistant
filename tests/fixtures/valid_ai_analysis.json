@@ -1,0 +1,37 @@
+{
+  "executive_summary": "A synthetic network alert requires analyst review.",
+  "why_it_triggered": "The approved rule observed a connection involving a listed indicator.",
+  "classification": "suspicious",
+  "confidence": 0.72,
+  "key_entities": [
+    {"entity_type": "ip", "value": "198.51.100.25", "role": "source"},
+    {"entity_type": "host", "value": "synthetic-host", "role": "related"}
+  ],
+  "evidence": ["A synthetic network event recorded TCP port 443."],
+  "timeline": ["2026-09-02T12:29:00Z — The synthetic event was observed."],
+  "mitre_mapping": [
+    {
+      "tactic_id": "TA0011",
+      "tactic_name": "Command and Control",
+      "technique_id": "unconfirmed",
+      "technique_name": "Unconfirmed",
+      "rationale": "The approved context discusses command-and-control traffic, but no technique is proven."
+    }
+  ],
+  "recommended_investigation": [
+    {"priority": "high", "action": "Review correlated network telemetry.", "rationale": "Correlation can confirm the scope.", "human_approval_required": true}
+  ],
+  "recommended_response": [
+    {"priority": "medium", "action": "Review containment options with the incident owner.", "rationale": "An analyst must decide whether remediation is warranted.", "human_approval_required": true}
+  ],
+  "suggested_kql_queries": [
+    {"purpose": "Review related events.", "query": "SyntheticNetworkEvents | where DestinationPort == 443 | take 20"}
+  ],
+  "possible_false_positives": ["Authorized laboratory traffic may match the indicator."],
+  "citations": [
+    {"source": "knowledge_base/runbooks/synthetic.md", "heading": "Investigation"}
+  ],
+  "limitations": ["No packet payload is available."],
+  "actions_executed": "none",
+  "response_requires_approval": true
+}

@@ -1,0 +1,18 @@
+{
+  "executive_summary": "Invalid analysis with an unsupported field.",
+  "why_it_triggered": "Synthetic trigger.",
+  "classification": "suspicious",
+  "confidence": 0.5,
+  "key_entities": [],
+  "evidence": [],
+  "timeline": [],
+  "mitre_mapping": [],
+  "recommended_investigation": [],
+  "recommended_response": [],
+  "suggested_kql_queries": [],
+  "citations": [],
+  "limitations": [],
+  "actions_executed": "none",
+  "response_requires_approval": true,
+  "unexpected_property": "rejected"
+}
