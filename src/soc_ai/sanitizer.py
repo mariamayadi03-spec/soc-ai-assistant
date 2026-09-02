@@ -493,6 +493,7 @@ def sanitize_runtime_incident(
             ),
             source_ips=runtime.source_ips,
             destination_ips=runtime.destination_ips,
+            ip_addresses=runtime.ip_addresses,
             file_hashes=runtime.file_hashes,
             evidence=evidence,
             known_context=known_context,

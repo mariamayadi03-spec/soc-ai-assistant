@@ -197,6 +197,10 @@ class RuntimeIncident(StrictIncidentModel):
     hosts: list[EntityText] = Field(max_length=MAX_ENTITY_COUNT)
     source_ips: list[str] = Field(max_length=MAX_ENTITY_COUNT)
     destination_ips: list[str] = Field(max_length=MAX_ENTITY_COUNT)
+    ip_addresses: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ENTITY_COUNT,
+    )
     file_hashes: list[EntityText] = Field(max_length=MAX_ENTITY_COUNT)
     evidence: list[RuntimeEvidence] = Field(max_length=MAX_EVIDENCE_COUNT)
     known_context: list[ContextText] = Field(max_length=MAX_CONTEXT_COUNT)
@@ -217,14 +221,24 @@ class RuntimeIncident(StrictIncidentModel):
     def deduplicate_named_entities(cls, value: list[str]) -> list[str]:
         return _deduplicate(value, case_insensitive=True)
 
-    @field_validator("source_ips", "destination_ips", mode="before")
+    @field_validator(
+        "source_ips",
+        "destination_ips",
+        "ip_addresses",
+        mode="before",
+    )
     @classmethod
     def normalize_ip_entities(cls, value: Any) -> Any:
         if not isinstance(value, list):
             return value
         return [_normalize_ip(item) for item in value]
 
-    @field_validator("source_ips", "destination_ips", mode="after")
+    @field_validator(
+        "source_ips",
+        "destination_ips",
+        "ip_addresses",
+        mode="after",
+    )
     @classmethod
     def deduplicate_ip_entities(cls, value: list[str]) -> list[str]:
         return _deduplicate(value)
@@ -295,6 +309,10 @@ class SanitizedAIIncident(StrictIncidentModel):
     hosts: list[EntityText] = Field(max_length=MAX_ENTITY_COUNT)
     source_ips: list[str] = Field(max_length=MAX_ENTITY_COUNT)
     destination_ips: list[str] = Field(max_length=MAX_ENTITY_COUNT)
+    ip_addresses: list[str] = Field(
+        default_factory=list,
+        max_length=MAX_ENTITY_COUNT,
+    )
     file_hashes: list[EntityText] = Field(max_length=MAX_ENTITY_COUNT)
     evidence: list[SanitizedEvidence] = Field(max_length=MAX_EVIDENCE_COUNT)
     known_context: list[ContextText] = Field(max_length=MAX_CONTEXT_COUNT)
@@ -308,14 +326,24 @@ class SanitizedAIIncident(StrictIncidentModel):
     def normalize_created_time(cls, value: datetime) -> datetime:
         return value.astimezone(timezone.utc)
 
-    @field_validator("source_ips", "destination_ips", mode="before")
+    @field_validator(
+        "source_ips",
+        "destination_ips",
+        "ip_addresses",
+        mode="before",
+    )
     @classmethod
     def normalize_ip_entities(cls, value: Any) -> Any:
         if not isinstance(value, list):
             return value
         return [_normalize_ip(item) for item in value]
 
-    @field_validator("source_ips", "destination_ips", mode="after")
+    @field_validator(
+        "source_ips",
+        "destination_ips",
+        "ip_addresses",
+        mode="after",
+    )
     @classmethod
     def deduplicate_ip_entities(cls, value: list[str]) -> list[str]:
         return _deduplicate(value)

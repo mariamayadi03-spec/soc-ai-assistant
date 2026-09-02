@@ -60,6 +60,9 @@
     "destination_ips": {
       "$ref": "#/$defs/ipArray"
     },
+    "ip_addresses": {
+      "$ref": "#/$defs/ipArray"
+    },
     "file_hashes": {
       "type": "array",
       "maxItems": 100,

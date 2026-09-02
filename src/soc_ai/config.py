@@ -11,11 +11,13 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 
 ENVIRONMENT_FIELDS = (
+    ("subscription_id", "SOC_AI_SUBSCRIPTION_ID"),
     ("workspace_alias", "SOC_AI_WORKSPACE_ALIAS"),
     ("resource_group", "SOC_AI_RESOURCE_GROUP"),
     ("workspace_name", "SOC_AI_WORKSPACE_NAME"),
@@ -46,12 +48,13 @@ class AutomationConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    subscription_id: UUID = Field(repr=False)
     workspace_alias: str = Field(repr=False)
     resource_group: str = Field(repr=False)
     workspace_name: str = Field(repr=False)
     service_bus_namespace: str = Field(repr=False)
     queue_name: str = Field(repr=False)
-    approved_rule_id: str = Field(repr=False)
+    approved_rule_id: UUID = Field(repr=False)
     chat_model: str = Field(repr=False)
     embedding_model: str = Field(repr=False)
     output_directory: Path = Field(repr=False)
@@ -87,4 +90,16 @@ def load_config(environ: Mapping[str, str] | None = None) -> AutomationConfig:
         field_name: _read_required_value(source, variable_name)
         for field_name, variable_name in ENVIRONMENT_FIELDS
     }
+    for field_name, variable_name in (
+        ("subscription_id", "SOC_AI_SUBSCRIPTION_ID"),
+        ("approved_rule_id", "SOC_AI_APPROVED_RULE_ID"),
+    ):
+        try:
+            values[field_name] = str(UUID(values[field_name]))
+        except (TypeError, ValueError, AttributeError) as error:
+            raise ConfigurationError(
+                f"Invalid configuration variable: {variable_name}"
+            ) from None
+
     return AutomationConfig.model_validate(values)
+    subscription_id: UUID = Field(repr=False)

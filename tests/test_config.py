@@ -7,6 +7,7 @@ from soc_ai.config import ConfigurationError, load_config
 
 def synthetic_environment() -> dict[str, str]:
     return {
+        "SOC_AI_SUBSCRIPTION_ID": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
         "SOC_AI_WORKSPACE_ALIAS": "synthetic-workspace",
         "SOC_AI_RESOURCE_GROUP": "synthetic-resource-group",
         "SOC_AI_WORKSPACE_NAME": "synthetic-sentinel-workspace",
@@ -53,12 +54,13 @@ def test_placeholder_configuration_value_is_rejected(placeholder: str) -> None:
 def test_successful_configuration_loading_uses_synthetic_values() -> None:
     config = load_config(synthetic_environment())
 
+    assert str(config.subscription_id) == "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
     assert config.workspace_alias == "synthetic-workspace"
     assert config.resource_group == "synthetic-resource-group"
     assert config.workspace_name == "synthetic-sentinel-workspace"
     assert config.service_bus_namespace == "synthetic-service-bus"
     assert config.queue_name == "synthetic-ai-triage"
-    assert config.approved_rule_id == "11111111-2222-4333-8444-555555555555"
+    assert str(config.approved_rule_id) == "11111111-2222-4333-8444-555555555555"
     assert config.chat_model == "synthetic-chat-model"
     assert config.embedding_model == "synthetic-embedding-model"
     assert config.output_directory == Path("runtime-test-output")
@@ -70,3 +72,18 @@ def test_configuration_representation_does_not_disclose_values() -> None:
     representation = repr(config)
     assert representation == "AutomationConfig()"
     assert "synthetic" not in representation
+
+
+@pytest.mark.parametrize(
+    "variable_name",
+    ["SOC_AI_SUBSCRIPTION_ID", "SOC_AI_APPROVED_RULE_ID"],
+)
+def test_uuid_configuration_is_validated_safely(variable_name: str) -> None:
+    environment = synthetic_environment()
+    environment[variable_name] = "/subscriptions/not-allowed"
+
+    with pytest.raises(ConfigurationError) as error:
+        load_config(environment)
+
+    assert str(error.value) == f"Invalid configuration variable: {variable_name}"
+    assert "/subscriptions/" not in str(error.value)
