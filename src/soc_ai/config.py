@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -80,6 +81,16 @@ class SentinelReadConfig(BaseModel):
     approved_rule_id: UUID = Field(repr=False)
 
 
+class LiveAIDryRunConfig(SentinelReadConfig):
+    """Environment-backed settings for the explicit live AI dry run."""
+
+    chat_model: str = Field(repr=False)
+    embedding_model: str = Field(repr=False)
+    ollama_endpoint: str = Field(repr=False)
+    knowledge_base_directory: Path = Field(repr=False)
+    runtime_directory: Path = Field(repr=False)
+
+
 def _contains_control_characters(value: str) -> bool:
     return any(unicodedata.category(character) == "Cc" for character in value)
 
@@ -100,6 +111,58 @@ def _read_required_value(source: Mapping[str, str], variable_name: str) -> str:
     if _is_placeholder(value) or _contains_control_characters(value):
         raise ConfigurationError(f"Invalid configuration variable: {variable_name}")
     return value
+
+
+def _read_optional_value(
+    source: Mapping[str, str], variable_name: str, default: str
+) -> str:
+    if variable_name not in source:
+        return default
+    return _read_required_value(source, variable_name)
+
+
+def _repository_path(
+    root: Path,
+    value: str,
+    variable_name: str,
+    *,
+    require_ignored: bool = False,
+) -> Path:
+    try:
+        repository = root.resolve(strict=True)
+        candidate = Path(value)
+        resolved = (candidate if candidate.is_absolute() else repository / candidate).resolve()
+        relative = resolved.relative_to(repository)
+    except (OSError, ValueError):
+        raise ConfigurationError(
+            f"Invalid configuration variable: {variable_name}"
+        ) from None
+    if not relative.parts or any(
+        part.casefold() in {".git", ".venv"} for part in relative.parts
+    ):
+        raise ConfigurationError(
+            f"Invalid configuration variable: {variable_name}"
+        )
+    if require_ignored:
+        try:
+            ignored_roots = {
+                line.strip().rstrip("/")
+                for line in (repository / ".gitignore").read_text(
+                    encoding="utf-8"
+                ).splitlines()
+                if line.strip().endswith("/")
+                and not line.lstrip().startswith(("#", "!"))
+                and "*" not in line
+            }
+        except OSError:
+            raise ConfigurationError(
+                f"Invalid configuration variable: {variable_name}"
+            ) from None
+        if relative.parts[0] not in ignored_roots:
+            raise ConfigurationError(
+                f"Invalid configuration variable: {variable_name}"
+            )
+    return resolved
 
 
 def load_config(environ: Mapping[str, str] | None = None) -> AutomationConfig:
@@ -145,3 +208,64 @@ def load_sentinel_read_config(
                 f"Invalid configuration variable: {variable_name}"
             ) from None
     return SentinelReadConfig.model_validate(values)
+
+
+def load_live_ai_dry_run_config(
+    environ: Mapping[str, str] | None = None,
+    *,
+    repository_root: Path | None = None,
+) -> LiveAIDryRunConfig:
+    """Load live dry-run settings without reading a dotenv file.
+
+    Model, endpoint, knowledge-base, and runtime locations have secure local
+    defaults. Both configured directories must resolve inside the repository.
+    """
+
+    source = os.environ if environ is None else environ
+    read_config = load_sentinel_read_config(source)
+    root = (
+        Path(__file__).resolve().parents[2]
+        if repository_root is None
+        else repository_root
+    )
+    chat_model = _read_optional_value(source, "SOC_AI_CHAT_MODEL", "phi4-mini")
+    embedding_model = _read_optional_value(
+        source, "SOC_AI_EMBEDDING_MODEL", "embeddinggemma"
+    )
+    endpoint = _read_optional_value(
+        source, "SOC_AI_OLLAMA_ENDPOINT", "http://127.0.0.1:11434"
+    )
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_OLLAMA_ENDPOINT"
+        )
+    knowledge = _repository_path(
+        root,
+        _read_optional_value(
+            source, "SOC_AI_KNOWLEDGE_BASE", "knowledge_base"
+        ),
+        "SOC_AI_KNOWLEDGE_BASE",
+    )
+    runtime = _repository_path(
+        root,
+        _read_optional_value(source, "SOC_AI_RUNTIME_DIRECTORY", ".runtime"),
+        "SOC_AI_RUNTIME_DIRECTORY",
+        require_ignored=True,
+    )
+    return LiveAIDryRunConfig(
+        **read_config.model_dump(),
+        chat_model=chat_model,
+        embedding_model=embedding_model,
+        ollama_endpoint=endpoint.rstrip("/"),
+        knowledge_base_directory=knowledge,
+        runtime_directory=runtime,
+    )

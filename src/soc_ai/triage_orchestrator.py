@@ -52,8 +52,11 @@ class TriageOrchestrator:
                 user_prompt=prompt,
                 output_schema=output_schema,
             )
-        except RAGSecurityError:
-            return self._rejected("RAG_REJECTED")
+        except RAGSecurityError as error:
+            reason_code = str(error)
+            return self._rejected(
+                reason_code if reason_code.isupper() else "RAG_REJECTED"
+            )
         except ModelGenerationError as error:
             return self._rejected(error.reason_code)
         except Exception:
