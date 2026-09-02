@@ -4,3 +4,5 @@ python-dotenv
 jsonschema
 scikit-learn
 pytest
+azure-identity
+requests

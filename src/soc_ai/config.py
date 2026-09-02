@@ -29,6 +29,14 @@ ENVIRONMENT_FIELDS = (
     ("output_directory", "SOC_AI_OUTPUT_DIRECTORY"),
 )
 
+SENTINEL_READ_ENVIRONMENT_FIELDS = (
+    ("subscription_id", "SOC_AI_SUBSCRIPTION_ID"),
+    ("resource_group", "SOC_AI_RESOURCE_GROUP"),
+    ("workspace_name", "SOC_AI_WORKSPACE_NAME"),
+    ("workspace_alias", "SOC_AI_WORKSPACE_ALIAS"),
+    ("approved_rule_id", "SOC_AI_APPROVED_RULE_ID"),
+)
+
 _PLACEHOLDER_WORDS = {
     "CHANGE_ME",
     "CHANGEME",
@@ -58,6 +66,18 @@ class AutomationConfig(BaseModel):
     chat_model: str = Field(repr=False)
     embedding_model: str = Field(repr=False)
     output_directory: Path = Field(repr=False)
+
+
+class SentinelReadConfig(BaseModel):
+    """The minimal configuration needed for read-only Sentinel retrieval."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    subscription_id: UUID = Field(repr=False)
+    resource_group: str = Field(repr=False)
+    workspace_name: str = Field(repr=False)
+    workspace_alias: str = Field(repr=False)
+    approved_rule_id: UUID = Field(repr=False)
 
 
 def _contains_control_characters(value: str) -> bool:
@@ -102,4 +122,26 @@ def load_config(environ: Mapping[str, str] | None = None) -> AutomationConfig:
             ) from None
 
     return AutomationConfig.model_validate(values)
-    subscription_id: UUID = Field(repr=False)
+
+
+def load_sentinel_read_config(
+    environ: Mapping[str, str] | None = None,
+) -> SentinelReadConfig:
+    """Load only the settings required by the development read smoke test."""
+
+    source = os.environ if environ is None else environ
+    values = {
+        field_name: _read_required_value(source, variable_name)
+        for field_name, variable_name in SENTINEL_READ_ENVIRONMENT_FIELDS
+    }
+    for field_name, variable_name in (
+        ("subscription_id", "SOC_AI_SUBSCRIPTION_ID"),
+        ("approved_rule_id", "SOC_AI_APPROVED_RULE_ID"),
+    ):
+        try:
+            values[field_name] = str(UUID(values[field_name]))
+        except (TypeError, ValueError, AttributeError):
+            raise ConfigurationError(
+                f"Invalid configuration variable: {variable_name}"
+            ) from None
+    return SentinelReadConfig.model_validate(values)
