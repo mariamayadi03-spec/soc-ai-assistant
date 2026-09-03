@@ -11,6 +11,7 @@ import re
 import unicodedata
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -113,6 +114,20 @@ class WorkerConfig(BaseModel):
 
     idempotency_db_path: Path = Field(repr=False)
     max_processing_attempts: int = Field(ge=1, le=10)
+
+
+class ServiceBusConfig(BaseModel):
+    """Non-secret Azure Service Bus receiver settings."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    namespace: str = Field(repr=False)
+    queue_name: str = Field(repr=False)
+    auth_mode: Literal["azure-cli", "managed-identity"] = Field(repr=False)
+    max_wait_seconds: int = Field(ge=1, le=300)
+    max_delivery_attempts: int = Field(ge=1, le=10)
+    lock_renewal_seconds: int = Field(ge=60, le=900)
+    max_message_bytes: int = Field(ge=1024, le=262144)
 
 
 def _contains_control_characters(value: str) -> bool:
@@ -374,4 +389,95 @@ def load_worker_config(
     return WorkerConfig(
         idempotency_db_path=database_path,
         max_processing_attempts=attempts,
+    )
+
+
+_SERVICE_BUS_NAMESPACE = re.compile(
+    r"^(?=.{1,253}$)(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"servicebus\.windows\.net$",
+    re.IGNORECASE,
+)
+_SERVICE_BUS_QUEUE_NAME = re.compile(
+    r"^[A-Za-z0-9](?:[A-Za-z0-9._/-]{0,258}[A-Za-z0-9])?$"
+)
+
+
+def _read_bounded_integer(
+    source: Mapping[str, str],
+    variable_name: str,
+    default: str,
+    *,
+    minimum: int,
+    maximum: int,
+) -> int:
+    value = _read_optional_value(source, variable_name, default)
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ConfigurationError(f"Invalid configuration variable: {variable_name}")
+    parsed = int(value)
+    if not minimum <= parsed <= maximum:
+        raise ConfigurationError(f"Invalid configuration variable: {variable_name}")
+    return parsed
+
+
+def load_service_bus_config(
+    environ: Mapping[str, str] | None = None,
+) -> ServiceBusConfig:
+    """Load Service Bus routing and receiver policy without any credential."""
+
+    source = os.environ if environ is None else environ
+    namespace = _read_required_value(source, "SOC_AI_SERVICE_BUS_NAMESPACE")
+    if "://" in namespace or not _SERVICE_BUS_NAMESPACE.fullmatch(namespace):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_SERVICE_BUS_NAMESPACE"
+        )
+    queue_name = _read_optional_value(
+        source, "SOC_AI_SERVICE_BUS_QUEUE", "soc-ai-triage"
+    )
+    if (
+        not _SERVICE_BUS_QUEUE_NAME.fullmatch(queue_name)
+        or "//" in queue_name
+        or ".." in queue_name
+    ):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_SERVICE_BUS_QUEUE"
+        )
+    auth_mode = _read_optional_value(
+        source, "SOC_AI_SERVICE_BUS_AUTH", "azure-cli"
+    )
+    if auth_mode not in {"azure-cli", "managed-identity"}:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_SERVICE_BUS_AUTH"
+        )
+    return ServiceBusConfig(
+        namespace=namespace.casefold(),
+        queue_name=queue_name,
+        auth_mode=auth_mode,
+        max_wait_seconds=_read_bounded_integer(
+            source,
+            "SOC_AI_SERVICE_BUS_MAX_WAIT_SECONDS",
+            "20",
+            minimum=1,
+            maximum=300,
+        ),
+        max_delivery_attempts=_read_bounded_integer(
+            source,
+            "SOC_AI_SERVICE_BUS_MAX_DELIVERY_ATTEMPTS",
+            "3",
+            minimum=1,
+            maximum=10,
+        ),
+        lock_renewal_seconds=_read_bounded_integer(
+            source,
+            "SOC_AI_SERVICE_BUS_LOCK_RENEWAL_SECONDS",
+            "300",
+            minimum=60,
+            maximum=900,
+        ),
+        max_message_bytes=_read_bounded_integer(
+            source,
+            "SOC_AI_SERVICE_BUS_MAX_MESSAGE_BYTES",
+            "65536",
+            minimum=1024,
+            maximum=262144,
+        ),
     )

@@ -290,6 +290,14 @@ The transport-independent processing core is implemented locally. It reuses the 
 
 Phase 2A intentionally adds no Service Bus SDK or message settlement. Its CLI is dry-run-only; the offline test mode is explicit, and the production dependency remains fail-closed until a later phase safely assembles authoritative Sentinel retrieval and the existing triage orchestrator. See `docs/LOCAL_QUEUE_WORKER.md`.
 
+#### Phase 2B implementation baseline
+
+The Service Bus transport adapter is implemented behind an explicit live-connectivity prohibition. It uses Peek-Lock mode, receives one message with zero prefetch, enforces a byte bound and strict UTF-8 before dispatch parsing, renews the lock during local processing, delegates to the Phase 2A processor, and applies the complete/abandon/dead-letter matrix. Processor idempotency remains the single source of truth for duplicate decisions.
+
+Transport receipts distinguish processor success from settlement success and contain only sanitized operational metadata. Authentication construction is limited to `AzureCliCredential` for local development and `ManagedIdentityCredential` for future deployment; no connection-string or SAS mode exists. Tests use fake Azure and processor boundaries and make no network calls. Live Service Bus connection remains disabled until a separately approved phase.
+
+Future activation requires queue-scoped `Azure Service Bus Data Receiver` for the worker and queue-scoped `Azure Service Bus Data Sender` for PB-03. Neither runtime identity receives `Azure Service Bus Data Owner`. See `docs/SERVICE_BUS_WORKER.md`.
+
 ### Phase 3 - prepare Azure infrastructure as code
 
 - Define the Service Bus namespace/queue, duplicate detection, TTL, DLQ behavior, managed identities, and narrowly scoped role assignments.
