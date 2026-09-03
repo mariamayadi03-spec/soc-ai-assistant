@@ -305,6 +305,12 @@ Future activation requires queue-scoped `Azure Service Bus Data Receiver` for th
 - Define a PB-03 additive patch that preserves all existing actions and adds only the Service Bus dispatch dependency/action.
 - Review a what-if output and a structural diff before any deployment.
 
+#### PB-03 nondeploying patch-generator status
+
+The offline PB-03 patch generator is implemented as a Phase 3 preparation artifact. It consumes an ignored Azure CLI workflow export, fails closed on baseline drift, preserves the existing trigger, TI actions and nested branches, `$connections`, identity, state, and location, and adds one top-level incident-scoped dispatch path with bounded retries and a handled failure marker.
+
+The generated dispatch contains only the V2 routing/correlation contract. It extracts the final incident GUID segment, preserves `incidentNumber` as an integer expression, creates one correlation GUID, and constructs the documented 64-character operational idempotency key. The HTTP action uses managed-identity authentication and contains no connection string or SAS credential. Generated definition, deployment body, and manifest files remain ignored beneath `.runtime/azure-deploy/`, and the manifest asserts `deployment_performed=false`. See `docs/PB03_SERVICE_BUS_DISPATCH.md`.
+
 ### Phase 4 - deploy inactive and integrate
 
 - Deploy the queue and identities, keep the automation rule disabled, and test send/receive with a synthetic contract that cannot resolve to a real incident.
