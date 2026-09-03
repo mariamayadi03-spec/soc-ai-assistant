@@ -7,7 +7,7 @@ from uuid import UUID
 import pytest
 
 from soc_ai.analysis_models import AIAnalysis
-from soc_ai.config import LiveAIDryRunConfig, ServiceBusConfig
+from soc_ai.config import LiveAIDryRunConfig, SentinelWritebackConfig, ServiceBusConfig
 from soc_ai.live_triage_runner import LiveTriageRunner
 from soc_ai.message_processor import (
     IdempotencyStore,
@@ -19,6 +19,7 @@ from soc_ai.message_processor import (
 from soc_ai.models import DispatchMessage
 from soc_ai.rag_service import RAGResult, RetrievedChunk
 from soc_ai.sentinel_types import SentinelTransientError
+from soc_ai.sentinel_comment_publisher import PublicationResult
 from soc_ai.service_bus_adapter import TransportReceiptWriter, process_received_message
 
 
@@ -101,7 +102,7 @@ class Chat:
         return AIAnalysis.model_validate(value)
 
 
-def runner(tmp_path: Path, *, client=None, chat=None) -> LiveTriageRunner:
+def runner(tmp_path: Path, *, client=None, chat=None, **runner_options) -> LiveTriageRunner:
     prompt = tmp_path / "system.txt"
     prompt.write_text("Return grounded advisory JSON only.", encoding="utf-8")
     return LiveTriageRunner(
@@ -118,6 +119,7 @@ def runner(tmp_path: Path, *, client=None, chat=None) -> LiveTriageRunner:
             chat_model=kwargs["chat_model"],
             embedding_model=kwargs["embedding_model"],
         ),
+        **runner_options,
     )
 
 
@@ -164,6 +166,54 @@ def test_live_runner_exposes_no_publication_method() -> None:
     public = {name for name in dir(LiveTriageRunner) if not name.startswith("_")}
     assert "publish" not in public
     assert "create_comment" not in public
+
+
+def test_live_runner_returns_verified_publication_metadata(tmp_path) -> None:
+    class Publisher:
+        def publish(self, **kwargs):
+            return PublicationResult(
+                reason_code="COMMENT_PUBLISHED",
+                writeback_mode="publish",
+                writeback_attempted=True,
+                sentinel_comment_published=True,
+                comment_verification_passed=True,
+            )
+
+    result = runner(
+        tmp_path,
+        writeback_config=SentinelWritebackConfig(
+            enabled=True, mode="publish", comment_marker="SOC-AI-TRIAGE-V2"
+        ),
+        publisher_factory=lambda **kwargs: Publisher(),
+    )(dispatch())
+    assert result.reason_code == "COMMENT_PUBLISHED"
+    assert result.sentinel_comment_published is True
+    assert result.actions_executed_by_ai == "none"
+
+
+def test_live_runner_propagates_sanitized_retryable_publication_failure(
+    tmp_path,
+) -> None:
+    class Publisher:
+        def publish(self, **kwargs):
+            return PublicationResult(
+                reason_code="COMMENT_PUBLICATION_RETRYABLE_FAILURE",
+                writeback_mode="publish",
+                writeback_attempted=True,
+                retryable=True,
+            )
+
+    with pytest.raises(TriageDependencyError) as captured:
+        runner(
+            tmp_path,
+            writeback_config=SentinelWritebackConfig(
+                enabled=True, mode="publish", comment_marker="SOC-AI-TRIAGE-V2"
+            ),
+            publisher_factory=lambda **kwargs: Publisher(),
+        )(dispatch())
+    assert captured.value.reason_code == "COMMENT_PUBLICATION_RETRYABLE_FAILURE"
+    assert captured.value.retryable is True
+    assert captured.value.writeback_attempted is True
 
 
 @pytest.mark.parametrize(

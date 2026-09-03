@@ -304,6 +304,14 @@ Transport receipts distinguish processor success from settlement success and con
 
 Future activation requires queue-scoped `Azure Service Bus Data Receiver` for the worker and queue-scoped `Azure Service Bus Data Sender` for PB-03. Neither runtime identity receives `Azure Service Bus Data Owner`. See `docs/SERVICE_BUS_WORKER.md`.
 
+#### Phase 3A implementation baseline
+
+The advisory-comment integration path and its CLI authorization contract are implemented but have not been exercised against live Azure in this phase. Live queue dry-run remains `--dry-run --once --live-service-bus` and cannot publish. Advisory publication is a distinct mode requiring `--once --live-service-bus --publish-comment` together with `SOC_AI_ENABLE_SENTINEL_WRITEBACK=true` and `SOC_AI_SENTINEL_WRITEBACK_MODE=publish`. Contradictory CLI or environment authorization fails closed, and offline test mode bypasses every production credential, network, Sentinel, Ollama, and publisher constructor.
+
+The ordered publication path is: validated dispatch message, authoritative incident authorization, sanitization, RAG, schema-constrained model generation, deterministic grounding and security validation, duplicate-comment check, comment publication, read-after-write verification, durable idempotency success, then Service Bus settlement. Comment publication is an integration action only. The worker remains prohibited from blocking IPs, disabling accounts, changing severity or status, or closing incidents, and `actions_executed_by_ai` remains `none`.
+
+`--check-config` is nonconnecting and reports only the write-back mode and enabled state, Service Bus authentication mode and queue name, and a configuration-valid status. It does not reveal subscription identifiers, credentials, tokens, endpoints, or connection strings. Operational commands and the complete authorization matrix are documented in `docs/SERVICE_BUS_WORKER.md`.
+
 ### Phase 3 - prepare Azure infrastructure as code
 
 - Define the Service Bus namespace/queue, duplicate detection, TTL, DLQ behavior, managed identities, and narrowly scoped role assignments.

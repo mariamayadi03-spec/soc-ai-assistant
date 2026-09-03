@@ -1,4 +1,4 @@
-"""Phase 2B dry-run CLI for the Azure Service Bus transport adapter."""
+"""CLI for validated Sentinel AI triage over Azure Service Bus."""
 
 from __future__ import annotations
 
@@ -12,7 +12,11 @@ from typing import Any
 
 from soc_ai.config import (
     ConfigurationError,
+    SentinelWritebackConfig,
+    ServiceBusConfig,
+    WorkerConfig,
     load_live_ai_dry_run_config,
+    load_sentinel_writeback_config,
     load_service_bus_config,
     load_worker_config,
 )
@@ -37,11 +41,37 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 
 
 def _parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="Dry-run Service Bus worker adapter.")
-    parser.add_argument("--dry-run", action="store_true")
-    parser.add_argument("--once", action="store_true")
-    parser.add_argument("--check-config", action="store_true")
-    parser.add_argument("--live-service-bus", action="store_true")
+    parser = argparse.ArgumentParser(
+        description="Process Sentinel AI triage messages from Azure Service Bus."
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Process and validate without publishing a Sentinel comment.",
+    )
+    parser.add_argument(
+        "--once",
+        action="store_true",
+        help="Receive at most one Service Bus message, then exit.",
+    )
+    parser.add_argument(
+        "--check-config",
+        action="store_true",
+        help="Validate configuration without receiving a message.",
+    )
+    parser.add_argument(
+        "--live-service-bus",
+        action="store_true",
+        help="Authorize connection to the configured live Service Bus queue.",
+    )
+    parser.add_argument(
+        "--publish-comment",
+        action="store_true",
+        help=(
+            "Authorize validated Sentinel advisory write-back. The corresponding "
+            "environment controls are still required."
+        ),
+    )
     parser.add_argument("--test-mode", action="store_true", help=argparse.SUPPRESS)
     return parser
 
@@ -173,116 +203,220 @@ def _worker_configuration_sources(
     )
 
 
+def _build_message_processor(
+    *,
+    arguments: argparse.Namespace,
+    source: Mapping[str, str],
+    worker_config: WorkerConfig,
+    writeback_config: SentinelWritebackConfig,
+):
+    """Construct processor dependencies; exceptions remain visible to unit tests."""
+
+    store = IdempotencyStore(
+        worker_config.idempotency_db_path,
+        max_attempts=worker_config.max_processing_attempts,
+    )
+    live_config = load_live_ai_dry_run_config(source, repository_root=ROOT_DIR)
+    triage_runner = LiveTriageRunner(
+        config=live_config,
+        system_prompt_path=ROOT_DIR / "prompts" / "soc_system_prompt.txt",
+        writeback_config=writeback_config,
+    )
+    dependencies = ProcessorDependencies(
+        idempotency_store=store,
+        triage_runner=triage_runner,
+        receipt_writer=WorkerReceiptWriter(worker_config.receipt_directory),
+    )
+    return lambda raw: process_dispatch_message(raw, dependencies)
+
+
+class WorkerCommandError(RuntimeError):
+    """Expected command refusal carrying only a stable diagnostic code."""
+
+    def __init__(self, reason_code: str, *, exit_code: int = 2) -> None:
+        self.reason_code = reason_code
+        self.exit_code = exit_code
+        super().__init__(reason_code)
+
+
+def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
+    return _parser().parse_args(argv)
+
+
+def validate_common_arguments(arguments: argparse.Namespace) -> None:
+    if arguments.check_config:
+        if arguments.test_mode or arguments.live_service_bus or arguments.publish_comment:
+            raise WorkerCommandError("INCOMPATIBLE_EXECUTION_MODES")
+        return
+    if arguments.test_mode:
+        if arguments.live_service_bus or arguments.publish_comment:
+            raise WorkerCommandError("INCOMPATIBLE_EXECUTION_MODES")
+        if not arguments.dry_run:
+            raise WorkerCommandError("DRY_RUN_REQUIRED")
+        if not arguments.once:
+            raise WorkerCommandError("TEST_MODE_REQUIRES_ONCE")
+        return
+    if not arguments.dry_run and not arguments.publish_comment:
+        raise WorkerCommandError("DRY_RUN_REQUIRED")
+    if arguments.dry_run and arguments.publish_comment:
+        raise WorkerCommandError("INCOMPATIBLE_WRITEBACK_MODE")
+    if arguments.publish_comment and not arguments.live_service_bus:
+        raise WorkerCommandError("LIVE_SERVICE_BUS_REQUIRED")
+
+
+def _print_store_diagnostics(
+    database_path: Path,
+    *,
+    database_source: str,
+    receipt_source: str,
+) -> None:
+    print(f"[INFO] IDEMPOTENCY_STORE_SOURCE={database_source}")
+    print(
+        "[INFO] IDEMPOTENCY_DATABASE_EXISTS_AT_START="
+        f"{str(database_path.exists()).lower()}"
+    )
+    print(f"[INFO] IDEMPOTENCY_DATABASE_FINGERPRINT={_path_fingerprint(database_path)}")
+    print(f"[INFO] WORKER_RECEIPT_DIRECTORY_SOURCE={receipt_source}")
+
+
+def run_offline_test_mode(arguments: argparse.Namespace) -> int:
+    """Run one deterministic delivery without loading any production dependency."""
+
+    database_path = ROOT_DIR / ".runtime" / "worker" / "test-mode" / "idempotency.sqlite3"
+    receipt_directory = ROOT_DIR / ".runtime" / "worker" / "test-mode" / "receipts"
+    _print_store_diagnostics(
+        database_path, database_source="default", receipt_source="default"
+    )
+    dependencies = ProcessorDependencies(
+        idempotency_store=IdempotencyStore(database_path, max_attempts=3),
+        triage_runner=_test_triage_runner,
+        receipt_writer=WorkerReceiptWriter(receipt_directory),
+    )
+    processor = lambda raw: process_dispatch_message(raw, dependencies)
+    receipt = receive_and_process_once(
+        config=ServiceBusConfig(
+            namespace="offline-test.servicebus.windows.net",
+            queue_name="soc-ai-triage",
+            auth_mode="azure-cli",
+            max_wait_seconds=1,
+            max_delivery_attempts=3,
+            lock_renewal_seconds=300,
+            max_message_bytes=65536,
+        ),
+        processor=processor,
+        receipt_writer=TransportReceiptWriter(
+            ROOT_DIR / ".runtime" / "service-bus-worker" / "receipts"
+        ),
+        sdk=_offline_sdk(),
+        credential_factory=lambda mode: _FakeCredential(),
+    )
+    if receipt is None:
+        print("[READY] NO_MESSAGE_AVAILABLE")
+    return 0
+
+
+def run_production_mode(
+    arguments: argparse.Namespace, source: Mapping[str, str]
+) -> int:
+    try:
+        service_bus_config = load_service_bus_config(source)
+    except ConfigurationError:
+        raise WorkerCommandError("SERVICE_BUS_CONFIGURATION_INVALID") from None
+    try:
+        writeback_config = load_sentinel_writeback_config(source)
+    except ConfigurationError:
+        raise WorkerCommandError("SENTINEL_WRITEBACK_CONFIGURATION_INVALID") from None
+    if arguments.check_config:
+        print(f"[INFO] SENTINEL_WRITEBACK_MODE={writeback_config.mode}")
+        print(
+            "[INFO] SENTINEL_WRITEBACK_ENABLED="
+            f"{str(writeback_config.enabled).lower()}"
+        )
+        print(f"[INFO] SERVICE_BUS_AUTH_MODE={service_bus_config.auth_mode}")
+        print(f"[INFO] SERVICE_BUS_QUEUE={service_bus_config.queue_name}")
+        print("[PASS] SERVICE_BUS_CONFIGURATION_VALID")
+        return 0
+    if not arguments.live_service_bus:
+        raise WorkerCommandError("LIVE_SERVICE_BUS_DISABLED")
+    if not arguments.once:
+        raise WorkerCommandError("ONCE_REQUIRED")
+    if source.get("SOC_AI_ENABLE_LIVE_SERVICE_BUS", "").strip().casefold() != "true":
+        raise WorkerCommandError("LIVE_SERVICE_BUS_NOT_AUTHORIZED")
+    if service_bus_config.auth_mode != "azure-cli":
+        raise WorkerCommandError("LIVE_SERVICE_BUS_AUTH_INVALID")
+    if arguments.publish_comment:
+        if not writeback_config.enabled or writeback_config.mode != "publish":
+            raise WorkerCommandError("SENTINEL_WRITEBACK_NOT_AUTHORIZED")
+    elif writeback_config.mode == "publish":
+        raise WorkerCommandError("SENTINEL_WRITEBACK_NOT_AUTHORIZED")
+
+    worker_environment = _worker_environment(source, live_service_bus=True)
+    worker_config = load_worker_config(worker_environment, repository_root=ROOT_DIR)
+    idempotency_source, receipt_source = _worker_configuration_sources(
+        source, live_service_bus=True
+    )
+    _print_store_diagnostics(
+        worker_config.idempotency_db_path,
+        database_source=idempotency_source,
+        receipt_source=receipt_source,
+    )
+    processor = _build_message_processor(
+        arguments=arguments,
+        source=source,
+        worker_config=worker_config,
+        writeback_config=writeback_config,
+    )
+    received = receive_and_process_once(
+        config=service_bus_config,
+        processor=processor,
+        receipt_writer=TransportReceiptWriter(
+            ROOT_DIR / ".runtime" / "service-bus-worker" / "receipts"
+        ),
+        credential_factory=create_service_bus_credential,
+    )
+    if received is None:
+        print("[READY] NO_MESSAGE_AVAILABLE")
+    return 0
+
+
+def _execute(
+    arguments: argparse.Namespace, *, environ: Mapping[str, str] | None = None
+) -> int:
+    validate_common_arguments(arguments)
+    if arguments.test_mode:
+        return run_offline_test_mode(arguments)
+    source = os.environ if environ is None else environ
+    return run_production_mode(arguments, source)
+
+
+def _safe_exception_type(error: Exception) -> str:
+    name = type(error).__name__
+    if (
+        name.isascii()
+        and 1 <= len(name) <= 80
+        and name[0].isalpha()
+        and all(character.isalnum() or character == "_" for character in name)
+    ):
+        return name
+    return "Exception"
+
+
 def main(
     argv: list[str] | None = None,
     *,
     environ: Mapping[str, str] | None = None,
 ) -> int:
-    arguments = _parser().parse_args(argv)
-    source = os.environ if environ is None else environ
-    if not arguments.dry_run:
-        print("[FAIL] DRY_RUN_REQUIRED")
-        return 2
-    if arguments.test_mode and arguments.live_service_bus:
-        print("[FAIL] INCOMPATIBLE_EXECUTION_MODES")
-        return 2
     try:
-        service_bus_config = load_service_bus_config(source)
-    except ConfigurationError:
-        print("[FAIL] SERVICE_BUS_CONFIGURATION_INVALID")
-        return 2
-    if arguments.check_config:
-        print("[PASS] SERVICE_BUS_CONFIGURATION_VALID")
-        return 0
-    if arguments.live_service_bus:
-        if not arguments.once:
-            print("[FAIL] ONCE_REQUIRED")
-            return 2
-        if source.get("SOC_AI_ENABLE_LIVE_SERVICE_BUS", "").strip().casefold() != "true":
-            print("[FAIL] LIVE_SERVICE_BUS_NOT_AUTHORIZED")
-            return 2
-        if service_bus_config.auth_mode != "azure-cli":
-            print("[FAIL] LIVE_SERVICE_BUS_AUTH_INVALID")
-            return 2
-    elif not arguments.test_mode:
-        print("[FAIL] LIVE_SERVICE_BUS_DISABLED")
-        return 2
-    if not arguments.once:
-        print("[FAIL] TEST_MODE_REQUIRES_ONCE")
-        return 2
-
-    try:
-        worker_environment = _worker_environment(
-            source, live_service_bus=arguments.live_service_bus
-        )
-        worker_config = load_worker_config(
-            worker_environment,
-            repository_root=ROOT_DIR,
-        )
-        idempotency_source, receipt_source = _worker_configuration_sources(
-            source, live_service_bus=arguments.live_service_bus
-        )
-        database_existed_at_start = worker_config.idempotency_db_path.exists()
-        print(f"[INFO] IDEMPOTENCY_STORE_SOURCE={idempotency_source}")
-        print(
-            "[INFO] IDEMPOTENCY_DATABASE_EXISTS_AT_START="
-            f"{str(database_existed_at_start).lower()}"
-        )
-        print(
-            "[INFO] IDEMPOTENCY_DATABASE_FINGERPRINT="
-            f"{_path_fingerprint(worker_config.idempotency_db_path)}"
-        )
-        print(f"[INFO] WORKER_RECEIPT_DIRECTORY_SOURCE={receipt_source}")
-        store = IdempotencyStore(
-            worker_config.idempotency_db_path,
-            max_attempts=worker_config.max_processing_attempts,
-        )
-        triage_runner = _test_triage_runner
-        if arguments.live_service_bus:
-            live_config = load_live_ai_dry_run_config(
-                source, repository_root=ROOT_DIR
-            )
-            triage_runner = LiveTriageRunner(
-                config=live_config,
-                system_prompt_path=ROOT_DIR / "prompts" / "soc_system_prompt.txt",
-            )
-        dependencies = ProcessorDependencies(
-            idempotency_store=store,
-            triage_runner=triage_runner,
-            receipt_writer=WorkerReceiptWriter(worker_config.receipt_directory),
-        )
-        processor = lambda raw: process_dispatch_message(raw, dependencies)
-        transport_writer = TransportReceiptWriter(
-            ROOT_DIR / ".runtime" / "service-bus-worker" / "receipts"
-        )
-        received = None
-
-        def receive_one():
-            nonlocal received
-            received = receive_and_process_once(
-                config=service_bus_config,
-                processor=processor,
-                receipt_writer=transport_writer,
-                sdk=(_offline_sdk() if arguments.test_mode else None),
-                credential_factory=(
-                    (lambda mode: _FakeCredential())
-                    if arguments.test_mode
-                    else create_service_bus_credential
-                ),
-            )
-
-        code = run_worker_loop(
-            receive_one,
-            once=True,
-        )
-        if received is None:
-            print("[READY] NO_MESSAGE_AVAILABLE")
-        return code
+        return _execute(parse_arguments(argv), environ=environ)
+    except WorkerCommandError as error:
+        print(f"[FAIL] {error.reason_code}")
+        return error.exit_code
     except (ConfigurationError, ServiceBusAdapterError):
         print("[FAIL] SERVICE_BUS_WORKER_FAILED")
         return 1
-    except Exception:
+    except Exception as error:
         print("[FAIL] SERVICE_BUS_WORKER_FAILED")
+        print(f"[INFO] EXCEPTION_TYPE={_safe_exception_type(error)}")
         return 1
 
 

@@ -6,8 +6,46 @@ from soc_ai.config import (
     ConfigurationError,
     load_config,
     load_ollama_config,
+    load_sentinel_writeback_config,
     load_worker_config,
 )
+
+
+def test_sentinel_writeback_defaults_disabled() -> None:
+    config = load_sentinel_writeback_config({})
+    assert config.enabled is False
+    assert config.mode == "disabled"
+    assert config.comment_marker == "SOC-AI-TRIAGE-V2"
+
+
+@pytest.mark.parametrize("mode", ["dry-run", "publish"])
+def test_enabled_sentinel_writeback_modes_are_explicit(mode) -> None:
+    config = load_sentinel_writeback_config(
+        {
+            "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+            "SOC_AI_SENTINEL_WRITEBACK_MODE": mode,
+        }
+    )
+    assert config.enabled is True
+    assert config.mode == mode
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true"},
+        {"SOC_AI_SENTINEL_WRITEBACK_MODE": "publish"},
+        {
+            "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "false",
+            "SOC_AI_SENTINEL_WRITEBACK_MODE": "dry-run",
+        },
+        {"SOC_AI_ENABLE_SENTINEL_WRITEBACK": "sometimes"},
+        {"SOC_AI_SENTINEL_WRITEBACK_MODE": "automatic"},
+    ],
+)
+def test_contradictory_or_invalid_writeback_configuration_fails_closed(values) -> None:
+    with pytest.raises(ConfigurationError):
+        load_sentinel_writeback_config(values)
 
 
 def synthetic_environment() -> dict[str, str]:

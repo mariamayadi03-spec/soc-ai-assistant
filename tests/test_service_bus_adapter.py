@@ -425,9 +425,14 @@ def test_failed_first_settlement_is_completed_as_duplicate_on_redelivery(
         return TriageExecutionResult(
             ready=True,
             all_security_gates_passed=True,
-            reason_code="PASSED",
+            reason_code="COMMENT_PUBLISHED",
             analysis_hash="b" * 64,
             comment_hash="c" * 64,
+            writeback_mode="publish",
+            writeback_attempted=True,
+            sentinel_comment_published=True,
+            comment_verification_passed=True,
+            publication_reason_code="COMMENT_PUBLISHED",
         )
 
     dependencies = ProcessorDependencies(
@@ -453,8 +458,9 @@ def test_failed_first_settlement_is_completed_as_duplicate_on_redelivery(
         message=Message(body, delivery_count=1),
         receiver=second_receiver,
     )
-    assert first.processor_reason_code == "PASSED"
+    assert first.processor_reason_code == "COMMENT_PUBLISHED"
     assert first.settlement_succeeded is False
+    assert first.sentinel_comment_published is True
     assert second.processor_reason_code == "ALREADY_PROCESSED"
     assert second.settlement_succeeded is True
     assert second_receiver.actions[0][0] == "complete"

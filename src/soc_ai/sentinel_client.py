@@ -179,9 +179,13 @@ class SentinelReadClient:
         incident_resource_name: UUID | str,
         suffix: str,
     ) -> dict[str, Any]:
+        return self._send_json(method, self._incident_endpoint_url(incident_resource_name, suffix))
+
+    def _incident_endpoint_url(
+        self, incident_resource_name: UUID | str, suffix: str
+    ) -> str:
         incident_name = self._validate_uuid(
-            incident_resource_name,
-            "INCIDENT_RESOURCE_NAME_INVALID",
+            incident_resource_name, "INCIDENT_RESOURCE_NAME_INVALID"
         )
         path = (
             f"/subscriptions/{quote(self._subscription_id, safe='')}"
@@ -192,9 +196,11 @@ class SentinelReadClient:
             f"/incidents/{quote(incident_name, safe='')}{suffix}"
             f"?api-version={SENTINEL_API_VERSION}"
         )
-        return self._send_json(method, f"{self._base_endpoint}{path}")
+        return f"{self._base_endpoint}{path}"
 
-    def _send_json(self, method: str, url: str) -> dict[str, Any]:
+    def _send_json(
+        self, method: str, url: str, *, request_body: bytes | None = None
+    ) -> dict[str, Any]:
         try:
             access_token = self._credential.get_token(ARM_TOKEN_SCOPE)
             token = access_token.token
@@ -210,10 +216,12 @@ class SentinelReadClient:
             "Accept": "application/json",
             "Authorization": f"Bearer {token}",
         }
-        body = None
-        if method == "POST":
+        body = request_body
+        if method == "POST" and body is None:
             headers["Content-Type"] = "application/json"
             body = b"{}"
+        elif body is not None:
+            headers["Content-Type"] = "application/json"
 
         try:
             response = self._transport.send(

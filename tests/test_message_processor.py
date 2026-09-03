@@ -48,6 +48,21 @@ def success() -> TriageExecutionResult:
     )
 
 
+def publication_success() -> TriageExecutionResult:
+    return TriageExecutionResult(
+        ready=True,
+        all_security_gates_passed=True,
+        reason_code="COMMENT_PUBLISHED",
+        analysis_hash="b" * 64,
+        comment_hash="c" * 64,
+        writeback_mode="publish",
+        writeback_attempted=True,
+        sentinel_comment_published=True,
+        comment_verification_passed=True,
+        publication_reason_code="COMMENT_PUBLISHED",
+    )
+
+
 class Runner:
     def __init__(self, outcomes=None) -> None:
         self.calls = 0
@@ -113,6 +128,46 @@ def test_duplicate_succeeded_message_is_skipped_permanently(tmp_path: Path) -> N
     assert duplicate.processing_state is ProcessingState.SUCCEEDED
     assert duplicate.reason_code == "ALREADY_PROCESSED"
     assert runner.calls == 1
+
+
+def test_verified_publication_is_receipted_before_idempotency_success(tmp_path) -> None:
+    deps, runner = dependencies(tmp_path, Runner([publication_success()]))
+    first = process_dispatch_message(raw_message(), deps)
+    assert first.processing_state is ProcessingState.SUCCEEDED
+    assert first.reason_code == "COMMENT_PUBLISHED"
+    assert first.writeback_mode == "publish"
+    assert first.writeback_attempted is True
+    assert first.sentinel_comment_published is True
+    assert first.comment_verification_passed is True
+    assert first.actions_executed_by_ai == "none"
+    receipt = (
+        tmp_path / "receipts" / str(first.correlation_id) / "worker_receipt.json"
+    )
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    assert payload["publication_reason_code"] == "COMMENT_PUBLISHED"
+    duplicate = process_dispatch_message(raw_message(), deps)
+    assert duplicate.reason_code == "ALREADY_PROCESSED"
+    assert runner.calls == 1
+
+
+def test_comment_already_exists_is_successful_without_claiming_new_publication(
+    tmp_path,
+) -> None:
+    execution = publication_success().model_copy(
+        update={
+            "reason_code": "COMMENT_ALREADY_EXISTS",
+            "writeback_attempted": False,
+            "sentinel_comment_published": False,
+            "comment_duplicate_detected": True,
+            "publication_reason_code": "COMMENT_ALREADY_EXISTS",
+        }
+    )
+    deps, _ = dependencies(tmp_path, Runner([execution]))
+    result = process_dispatch_message(raw_message(), deps)
+    assert result.processing_state is ProcessingState.SUCCEEDED
+    assert result.reason_code == "COMMENT_ALREADY_EXISTS"
+    assert result.comment_duplicate_detected is True
+    assert result.sentinel_comment_published is False
 
 
 def test_duplicate_in_progress_message_is_not_executed(tmp_path: Path) -> None:
@@ -300,6 +355,11 @@ def test_existing_triage_result_is_adapted_without_generated_content() -> None:
         "reason_code",
         "analysis_hash",
         "comment_hash",
+        "writeback_mode",
+        "writeback_attempted",
         "sentinel_comment_published",
+        "comment_duplicate_detected",
+        "comment_verification_passed",
+        "publication_reason_code",
         "actions_executed_by_ai",
     }

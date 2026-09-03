@@ -47,7 +47,14 @@ class ProcessingResult(BaseModel):
     ended_at_utc: AwareDatetime
     analysis_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     comment_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    sentinel_comment_published: Literal[False] = False
+    writeback_mode: Literal["disabled", "dry-run", "publish"] = "disabled"
+    writeback_attempted: bool = False
+    sentinel_comment_published: bool = False
+    comment_duplicate_detected: bool = False
+    comment_verification_passed: bool = False
+    publication_reason_code: str = Field(
+        default="WRITEBACK_DISABLED", pattern=r"^[A-Z][A-Z0-9_]{1,79}$"
+    )
     actions_executed_by_ai: Literal["none"] = "none"
 
 
@@ -61,7 +68,14 @@ class TriageExecutionResult(BaseModel):
     reason_code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{1,79}$")
     analysis_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     comment_hash: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
-    sentinel_comment_published: Literal[False] = False
+    writeback_mode: Literal["disabled", "dry-run", "publish"] = "disabled"
+    writeback_attempted: bool = False
+    sentinel_comment_published: bool = False
+    comment_duplicate_detected: bool = False
+    comment_verification_passed: bool = False
+    publication_reason_code: str = Field(
+        default="WRITEBACK_DISABLED", pattern=r"^[A-Z][A-Z0-9_]{1,79}$"
+    )
     actions_executed_by_ai: Literal["none"] = "none"
 
 
@@ -377,9 +391,28 @@ class ProcessorDependencies:
 class TriageDependencyError(RuntimeError):
     """A sanitized dependency failure with an explicit retry policy."""
 
-    def __init__(self, reason_code: str, *, retryable: bool) -> None:
+    def __init__(
+        self,
+        reason_code: str,
+        *,
+        retryable: bool,
+        writeback_mode: Literal["disabled", "dry-run", "publish"] = "disabled",
+        writeback_attempted: bool = False,
+        comment_duplicate_detected: bool = False,
+        comment_verification_passed: bool = False,
+        publication_reason_code: str = "WRITEBACK_DISABLED",
+        analysis_hash: str | None = None,
+        comment_hash: str | None = None,
+    ) -> None:
         self.reason_code = reason_code
         self.retryable = retryable
+        self.writeback_mode = writeback_mode
+        self.writeback_attempted = writeback_attempted
+        self.comment_duplicate_detected = comment_duplicate_detected
+        self.comment_verification_passed = comment_verification_passed
+        self.publication_reason_code = publication_reason_code
+        self.analysis_hash = analysis_hash
+        self.comment_hash = comment_hash
         super().__init__(reason_code)
 
 
@@ -461,7 +494,12 @@ def process_dispatch_message(
             now=_safe_now(dependencies.clock),
         )
         execution = dependencies.triage_runner(message)
-        if execution.sentinel_comment_published is not False:
+        if execution.sentinel_comment_published and not (
+            execution.writeback_mode == "publish"
+            and execution.writeback_attempted
+            and execution.comment_verification_passed
+            and execution.publication_reason_code == "COMMENT_PUBLISHED"
+        ):
             raise TriageDependencyError(
                 "PUBLICATION_NOT_ALLOWED", retryable=False
             )
@@ -477,12 +515,23 @@ def process_dispatch_message(
         result = _result(
             message,
             state=ProcessingState.SUCCEEDED,
-            reason_code="PASSED",
+            reason_code=(
+                execution.publication_reason_code
+                if execution.publication_reason_code
+                in {"COMMENT_PUBLISHED", "COMMENT_ALREADY_EXISTS"}
+                else "PASSED"
+            ),
             attempt=attempt,
             started=received_at,
             ended=_safe_now(dependencies.clock),
             analysis_hash=execution.analysis_hash,
             comment_hash=execution.comment_hash,
+            writeback_mode=execution.writeback_mode,
+            writeback_attempted=execution.writeback_attempted,
+            sentinel_comment_published=execution.sentinel_comment_published,
+            comment_duplicate_detected=execution.comment_duplicate_detected,
+            comment_verification_passed=execution.comment_verification_passed,
+            publication_reason_code=execution.publication_reason_code,
         )
     except TriageDependencyError as error:
         result = _result(
@@ -496,6 +545,13 @@ def process_dispatch_message(
             attempt=attempt,
             started=received_at,
             ended=_safe_now(dependencies.clock),
+            writeback_mode=error.writeback_mode,
+            writeback_attempted=error.writeback_attempted,
+            comment_duplicate_detected=error.comment_duplicate_detected,
+            comment_verification_passed=error.comment_verification_passed,
+            publication_reason_code=error.publication_reason_code,
+            analysis_hash=error.analysis_hash,
+            comment_hash=error.comment_hash,
         )
     except IdempotencyStoreError as error:
         result = _result(
@@ -588,6 +644,12 @@ def _result(
     ended: datetime,
     analysis_hash: str | None = None,
     comment_hash: str | None = None,
+    writeback_mode: Literal["disabled", "dry-run", "publish"] = "disabled",
+    writeback_attempted: bool = False,
+    sentinel_comment_published: bool = False,
+    comment_duplicate_detected: bool = False,
+    comment_verification_passed: bool = False,
+    publication_reason_code: str = "WRITEBACK_DISABLED",
 ) -> ProcessingResult:
     return ProcessingResult(
         correlation_id=message.correlation_id,
@@ -600,6 +662,12 @@ def _result(
         ended_at_utc=ended,
         analysis_hash=analysis_hash,
         comment_hash=comment_hash,
+        writeback_mode=writeback_mode,
+        writeback_attempted=writeback_attempted,
+        sentinel_comment_published=sentinel_comment_published,
+        comment_duplicate_detected=comment_duplicate_detected,
+        comment_verification_passed=comment_verification_passed,
+        publication_reason_code=publication_reason_code,
     )
 
 

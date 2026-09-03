@@ -60,8 +60,15 @@ class TransportReceipt(BaseModel):
     settlement_attempt_count: int = Field(ge=1, le=1)
     started_at_utc: AwareDatetime
     ended_at_utc: AwareDatetime
+    writeback_mode: Literal["disabled", "dry-run", "publish"] = "disabled"
+    writeback_attempted: bool = False
+    comment_duplicate_detected: bool = False
+    comment_verification_passed: bool = False
+    publication_reason_code: str = Field(
+        default="WRITEBACK_DISABLED", pattern=r"^[A-Z][A-Z0-9_]{1,79}$"
+    )
     actions_executed_by_ai: Literal["none"] = "none"
-    sentinel_comment_published: Literal[False] = False
+    sentinel_comment_published: bool = False
 
 
 class TransportReceiptWriter:
@@ -268,6 +275,20 @@ def process_received_message(
         settlement_attempt_count=settlement.attempt_count,
         started_at_utc=started_at,
         ended_at_utc=_safe_now(clock),
+        writeback_mode=result.writeback_mode if result is not None else "disabled",
+        writeback_attempted=result.writeback_attempted if result is not None else False,
+        comment_duplicate_detected=(
+            result.comment_duplicate_detected if result is not None else False
+        ),
+        comment_verification_passed=(
+            result.comment_verification_passed if result is not None else False
+        ),
+        publication_reason_code=(
+            result.publication_reason_code if result is not None else "WRITEBACK_DISABLED"
+        ),
+        sentinel_comment_published=(
+            result.sentinel_comment_published if result is not None else False
+        ),
     )
     try:
         receipt_writer.write(receipt)
@@ -351,6 +372,8 @@ def _select_settlement(
     if state is ProcessingState.SUCCEEDED and reason_code in {
         "PASSED",
         "ALREADY_PROCESSED",
+        "COMMENT_PUBLISHED",
+        "COMMENT_ALREADY_EXISTS",
     }:
         return SettlementAction.COMPLETE
     if state is ProcessingState.FAILED_TERMINAL:

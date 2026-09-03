@@ -1,10 +1,28 @@
 # Azure Service Bus Worker
 
-## Phase 2B and Phase 2D boundary
+## Phase 2B, Phase 2D, and Phase 3A boundary
 
 Phase 2B added the transport adapter around the existing queue-independent message processor. Phase 2D composes that adapter with the same authoritative Sentinel, sanitizer, RAG, Ollama, and deterministic validation pipeline used by the live AI dry-run. It does not duplicate or bypass that pipeline.
 
-Real queue access remains fail-closed unless the operator supplies both the `--live-service-bus` command option and `SOC_AI_ENABLE_LIVE_SERVICE_BUS=true`. The only permitted live form is `--dry-run --once --live-service-bus`; it processes at most one message. The worker remains nonpublishing: a successful result must be `READY`, every security gate must pass, `sentinel_comment_published` must be `false`, and `actions_executed_by_ai` must be `none`. This phase does not create Azure resources, change PB-03, mutate incidents, or publish Sentinel comments.
+Real queue access remains fail-closed unless the operator supplies both the `--live-service-bus` command option and `SOC_AI_ENABLE_LIVE_SERVICE_BUS=true`. Phase 3A adds a separately gated advisory-comment write-back path. Dry-run processing remains nonpublishing, while publication requires the CLI and both write-back environment controls described below. In every mode, `actions_executed_by_ai` must be `none`; the worker has no authorization to remediate an incident.
+
+The automatic write-back sequence is:
+
+```text
+validated queue message
+  -> authorized Sentinel incident
+  -> sanitization
+  -> RAG
+  -> structured AI output
+  -> grounding and security gates
+  -> duplicate-comment check
+  -> advisory comment publication
+  -> post-publication verification
+  -> idempotency success
+  -> Service Bus settlement
+```
+
+Publishing the validated advisory comment is an integration action, not autonomous remediation. Blocking an IP, disabling an account, changing incident severity or status, and closing an incident remain prohibited.
 
 ## Peek-Lock processing
 
@@ -26,7 +44,7 @@ The settlement lifecycle is ordered deliberately: register the message and the s
 
 | Processor result | Settlement action |
 |---|---|
-| `SUCCEEDED / PASSED` | Complete |
+| `SUCCEEDED / PASSED`, `COMMENT_PUBLISHED`, or `COMMENT_ALREADY_EXISTS` | Complete |
 | `SUCCEEDED / ALREADY_PROCESSED` | Complete |
 | `FAILED_RETRYABLE` below maximum delivery attempts | Abandon |
 | `FAILED_RETRYABLE` at or above maximum delivery attempts | Dead-letter |
@@ -59,6 +77,9 @@ SOC_AI_SERVICE_BUS_MAX_DELIVERY_ATTEMPTS=3
 SOC_AI_SERVICE_BUS_LOCK_RENEWAL_SECONDS=300
 SOC_AI_SERVICE_BUS_MAX_MESSAGE_BYTES=65536
 SOC_AI_ENABLE_LIVE_SERVICE_BUS=false
+SOC_AI_ENABLE_SENTINEL_WRITEBACK=false
+SOC_AI_SENTINEL_WRITEBACK_MODE=disabled
+SOC_AI_SENTINEL_COMMENT_MARKER=SOC-AI-TRIAGE-V2
 SOC_AI_LIVE_DRYRUN_IDEMPOTENCY_DB_PATH=.runtime/worker/live-dryrun/idempotency.sqlite3
 SOC_AI_WORKER_RECEIPT_DIRECTORY=.runtime/worker/live-dryrun/receipts
 ```
@@ -83,14 +104,27 @@ Future least-privilege assignments are:
 
 These assignments are documented prerequisites only; Phase 2B creates no role assignment.
 
+## CLI authorization contract
+
+| Operation | Required CLI options | Required environment | Result |
+|---|---|---|---|
+| Configuration check | `--check-config` | Valid Service Bus and write-back configuration | Validates configuration only; performs no network operation. |
+| Offline fixture | `--dry-run --once --test-mode` | None of the production Azure, Sentinel, Ollama, or write-back variables | Uses only local fakes and never publishes. |
+| Live dry-run | `--dry-run --once --live-service-bus` | `SOC_AI_ENABLE_LIVE_SERVICE_BUS=true`; write-back mode may be `disabled` or an explicitly enabled `dry-run` | Receives at most one message and never publishes. |
+| Advisory publication | `--once --live-service-bus --publish-comment` | `SOC_AI_ENABLE_LIVE_SERVICE_BUS=true`, `SOC_AI_ENABLE_SENTINEL_WRITEBACK=true`, and `SOC_AI_SENTINEL_WRITEBACK_MODE=publish` | May publish only after all authorization, validation, duplicate, and verification gates pass. |
+
+The worker fails closed for contradictory authorization, including `--dry-run` with `--publish-comment`, `--publish-comment` without the live Service Bus option, publication while write-back is disabled, configured publish mode without `--publish-comment`, and any publication request in `--test-mode`.
+
 ## Offline verification
 
 Configuration validation performs no SDK load or network call:
 
 ```powershell
 $env:SOC_AI_SERVICE_BUS_NAMESPACE="synthetic.servicebus.windows.net"
-& ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --dry-run --check-config
+& ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --check-config
 ```
+
+Successful configuration checking prints only the configured write-back mode, write-back enabled boolean, authentication mode name, queue name, and configuration-valid status. It does not construct credentials or connect to Service Bus, Sentinel, or Ollama, and it does not print subscription IDs, tokens, endpoints, connection strings, or credentials.
 
 The deterministic offline worker command is:
 
@@ -99,7 +133,7 @@ $env:SOC_AI_SERVICE_BUS_NAMESPACE="synthetic.servicebus.windows.net"
 & ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --dry-run --once --test-mode
 ```
 
-The explicitly authorized one-message connectivity command is:
+The explicitly authorized one-message nonpublishing connectivity command is:
 
 ```powershell
 $env:SOC_AI_ENABLE_LIVE_SERVICE_BUS="true"
@@ -107,4 +141,4 @@ $env:SOC_AI_SERVICE_BUS_AUTH="azure-cli"
 & ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --dry-run --once --live-service-bus
 ```
 
-All other required `SOC_AI_*` live dry-run settings must already be present in the environment. If the queue is empty, the command exits successfully with `[READY] NO_MESSAGE_AVAILABLE` and creates no processing receipt. Do not combine `--test-mode` with `--live-service-bus`. The command was documented but not executed during Phase 2D implementation.
+All other required `SOC_AI_*` live dry-run settings must already be present in the environment. If the queue is empty, the command exits successfully with `[READY] NO_MESSAGE_AVAILABLE` and creates no processing receipt. Do not combine `--test-mode` with `--live-service-bus`. Live publication must not be attempted until its separate operational approval is granted.

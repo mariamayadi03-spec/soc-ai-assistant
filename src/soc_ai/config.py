@@ -131,6 +131,21 @@ class ServiceBusConfig(BaseModel):
     max_message_bytes: int = Field(ge=1024, le=262144)
 
 
+class SentinelWritebackConfig(BaseModel):
+    """Fail-closed advisory comment write-back policy."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    enabled: bool
+    mode: Literal["disabled", "dry-run", "publish"]
+    comment_marker: str = Field(
+        min_length=1,
+        max_length=64,
+        pattern=r"^[A-Z0-9][A-Z0-9-]{0,63}$",
+        repr=False,
+    )
+
+
 def _contains_control_characters(value: str) -> bool:
     return any(unicodedata.category(character) == "Cc" for character in value)
 
@@ -494,3 +509,41 @@ def load_service_bus_config(
             maximum=262144,
         ),
     )
+
+
+def load_sentinel_writeback_config(
+    environ: Mapping[str, str] | None = None,
+) -> SentinelWritebackConfig:
+    """Load advisory write-back settings without reading a dotenv file."""
+
+    source = os.environ if environ is None else environ
+    enabled_text = _read_optional_value(
+        source, "SOC_AI_ENABLE_SENTINEL_WRITEBACK", "false"
+    ).casefold()
+    if enabled_text not in {"true", "false"}:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_ENABLE_SENTINEL_WRITEBACK"
+        )
+    enabled = enabled_text == "true"
+    mode = _read_optional_value(
+        source, "SOC_AI_SENTINEL_WRITEBACK_MODE", "disabled"
+    ).casefold()
+    if mode not in {"disabled", "dry-run", "publish"}:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_SENTINEL_WRITEBACK_MODE"
+        )
+    if enabled != (mode != "disabled"):
+        raise ConfigurationError("Contradictory Sentinel write-back configuration")
+    marker = _read_optional_value(
+        source, "SOC_AI_SENTINEL_COMMENT_MARKER", "SOC-AI-TRIAGE-V2"
+    )
+    try:
+        return SentinelWritebackConfig(
+            enabled=enabled,
+            mode=mode,
+            comment_marker=marker,
+        )
+    except ValidationError:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_SENTINEL_COMMENT_MARKER"
+        ) from None

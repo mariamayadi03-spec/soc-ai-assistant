@@ -25,18 +25,88 @@ def test_check_config_makes_no_sdk_or_network_call(monkeypatch, capsys) -> None:
         "receive_and_process_once",
         lambda **kwargs: (_ for _ in ()).throw(AssertionError("network boundary called")),
     )
-    assert run_service_bus_worker.main(["--dry-run", "--check-config"]) == 0
-    assert capsys.readouterr().out.strip() == "[PASS] SERVICE_BUS_CONFIGURATION_VALID"
+    assert run_service_bus_worker.main(["--check-config"]) == 0
+    output = capsys.readouterr().out
+    assert output.splitlines() == [
+        "[INFO] SENTINEL_WRITEBACK_MODE=disabled",
+        "[INFO] SENTINEL_WRITEBACK_ENABLED=false",
+        "[INFO] SERVICE_BUS_AUTH_MODE=azure-cli",
+        "[INFO] SERVICE_BUS_QUEUE=soc-ai-triage",
+        "[PASS] SERVICE_BUS_CONFIGURATION_VALID",
+    ]
+    assert "synthetic.servicebus.windows.net" not in output
+    assert "subscription" not in output.casefold()
+    assert "token" not in output.casefold()
+
+
+def test_help_documents_every_public_option(capsys) -> None:
+    try:
+        run_service_bus_worker.parse_arguments(["--help"])
+    except SystemExit as error:
+        assert error.code == 0
+    output = capsys.readouterr().out
+    normalized_output = " ".join(output.split())
+    assert "Process Sentinel AI triage messages from Azure Service Bus." in normalized_output
+    for expected in (
+        "--dry-run",
+        "Process and validate without publishing a Sentinel comment.",
+        "--once",
+        "Receive at most one Service Bus message, then exit.",
+        "--check-config",
+        "Validate configuration without receiving a message.",
+        "--live-service-bus",
+        "Authorize connection to the configured live Service Bus queue.",
+        "--publish-comment",
+        "Authorize validated Sentinel advisory write-back.",
+    ):
+        assert expected in normalized_output
 
 
 def test_test_mode_uses_only_offline_fakes(tmp_path: Path, monkeypatch, capsys) -> None:
     environment(monkeypatch)
+    monkeypatch.setenv("SOC_AI_ENABLE_SENTINEL_WRITEBACK", "true")
+    monkeypatch.setenv("SOC_AI_SENTINEL_WRITEBACK_MODE", "disabled")
     (tmp_path / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
     fixture_directory = tmp_path / "tests" / "fixtures"
     fixture_directory.mkdir(parents=True)
     source = Path(__file__).parent / "fixtures" / "synthetic_dispatch_message.json"
     (fixture_directory / source.name).write_bytes(source.read_bytes())
     monkeypatch.setattr(run_service_bus_worker, "ROOT_DIR", tmp_path)
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "LiveTriageRunner",
+        lambda **kwargs: (_ for _ in ()).throw(
+            AssertionError("production publisher path constructed")
+        ),
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "load_live_ai_dry_run_config",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("Sentinel/Ollama configuration loaded")
+        ),
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "load_service_bus_config",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("production Service Bus configuration loaded")
+        ),
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "load_sentinel_writeback_config",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("production write-back configuration loaded")
+        ),
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "create_service_bus_credential",
+        lambda mode: (_ for _ in ()).throw(
+            AssertionError("Azure credential constructed")
+        ),
+    )
     assert run_service_bus_worker.main(
         ["--dry-run", "--once", "--test-mode"]
     ) == 0
@@ -47,9 +117,45 @@ def test_test_mode_uses_only_offline_fakes(tmp_path: Path, monkeypatch, capsys) 
             "transport_receipt_*.json"
         )
     )
-    text = receipt.read_text(encoding="utf-8")
-    assert '"settlement_succeeded": true' in text
-    assert '"sentinel_comment_published": false' in text
+    payload = json.loads(receipt.read_text(encoding="utf-8"))
+    assert payload["settlement_succeeded"] is True
+    assert payload["writeback_mode"] == "disabled"
+    assert payload["writeback_attempted"] is False
+    assert payload["sentinel_comment_published"] is False
+    assert payload["actions_executed_by_ai"] == "none"
+
+
+def test_dependency_builder_exposes_programming_errors_to_unit_tests(
+    tmp_path, monkeypatch
+) -> None:
+    class WiringError(RuntimeError):
+        pass
+
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "IdempotencyStore",
+        lambda *args, **kwargs: (_ for _ in ()).throw(WiringError("diagnostic")),
+    )
+    arguments = run_service_bus_worker._parser().parse_args(
+        ["--dry-run", "--once", "--test-mode"]
+    )
+    worker_config = SimpleNamespace(
+        idempotency_db_path=tmp_path / "idempotency.sqlite3",
+        max_processing_attempts=3,
+        receipt_directory=tmp_path / "receipts",
+    )
+    writeback = run_service_bus_worker.load_sentinel_writeback_config({})
+    try:
+        run_service_bus_worker._build_message_processor(
+            arguments=arguments,
+            source={},
+            worker_config=worker_config,
+            writeback_config=writeback,
+        )
+    except WiringError as error:
+        assert str(error) == "diagnostic"
+    else:
+        raise AssertionError("wiring error was unexpectedly hidden")
 
 
 def test_graceful_keyboard_interrupt(capsys) -> None:
@@ -112,6 +218,93 @@ def test_live_service_bus_requires_azure_cli_auth(capsys) -> None:
         ["--dry-run", "--once", "--live-service-bus"], environ=values
     ) == 2
     assert capsys.readouterr().out.strip() == "[FAIL] LIVE_SERVICE_BUS_AUTH_INVALID"
+
+
+def test_dry_run_cannot_be_combined_with_publish_comment(capsys) -> None:
+    assert run_service_bus_worker.main(
+        ["--dry-run", "--once", "--live-service-bus", "--publish-comment"],
+        environ=live_environment(),
+    ) == 2
+    assert capsys.readouterr().out.strip() == "[FAIL] INCOMPATIBLE_WRITEBACK_MODE"
+
+
+def test_publish_comment_requires_matching_environment_authorization(capsys) -> None:
+    assert run_service_bus_worker.main(
+        ["--once", "--live-service-bus", "--publish-comment"],
+        environ=live_environment(),
+    ) == 2
+    assert capsys.readouterr().out.strip() == (
+        "[FAIL] SENTINEL_WRITEBACK_NOT_AUTHORIZED"
+    )
+
+
+def test_publish_comment_requires_live_service_bus_flag(capsys) -> None:
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "publish",
+    }
+    assert run_service_bus_worker.main(
+        ["--once", "--publish-comment"], environ=values
+    ) == 2
+    assert capsys.readouterr().out.strip() == "[FAIL] LIVE_SERVICE_BUS_REQUIRED"
+
+
+def test_publish_environment_without_cli_flag_fails_closed(capsys) -> None:
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "publish",
+    }
+    assert run_service_bus_worker.main(
+        ["--dry-run", "--once", "--live-service-bus"], environ=values
+    ) == 2
+    assert capsys.readouterr().out.strip() == (
+        "[FAIL] SENTINEL_WRITEBACK_NOT_AUTHORIZED"
+    )
+
+
+def test_explicit_publish_mode_composes_authorized_writeback_with_mocks(
+    tmp_path, monkeypatch
+) -> None:
+    prepare_root(tmp_path, monkeypatch)
+    modes = []
+    processed = []
+
+    class FakePublishingRunner:
+        def __init__(self, **kwargs):
+            modes.append(kwargs["writeback_config"].mode)
+
+        def __call__(self, message):
+            return TriageExecutionResult(
+                ready=True,
+                all_security_gates_passed=True,
+                reason_code="COMMENT_PUBLISHED",
+                analysis_hash="b" * 64,
+                comment_hash="c" * 64,
+                writeback_mode="publish",
+                writeback_attempted=True,
+                sentinel_comment_published=True,
+                comment_verification_passed=True,
+                publication_reason_code="COMMENT_PUBLISHED",
+            )
+
+    def receive(**kwargs):
+        fixture = Path(__file__).parent / "fixtures" / "synthetic_dispatch_message.json"
+        processed.append(kwargs["processor"](fixture.read_bytes()))
+        return SimpleNamespace(settlement_succeeded=True)
+
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "publish",
+    }
+    monkeypatch.setattr(run_service_bus_worker, "LiveTriageRunner", FakePublishingRunner)
+    monkeypatch.setattr(run_service_bus_worker, "receive_and_process_once", receive)
+    assert run_service_bus_worker.main(
+        ["--once", "--live-service-bus", "--publish-comment"], environ=values
+    ) == 0
+    assert modes == ["publish"]
+    assert processed[0].reason_code == "COMMENT_PUBLISHED"
+    assert processed[0].sentinel_comment_published is True
+    assert processed[0].actions_executed_by_ai == "none"
 
 
 def test_empty_live_queue_is_ready_and_creates_no_processing_receipt(
@@ -181,6 +374,52 @@ def test_real_dependency_composition_processes_one_message_with_no_publication(
     output = capsys.readouterr().out
     assert raw_secret not in output
     assert "advisory" not in output.casefold()
+
+
+def test_dry_run_mode_never_publishes_when_writeback_is_enabled(
+    tmp_path: Path, monkeypatch
+) -> None:
+    prepare_root(tmp_path, monkeypatch)
+    observed = []
+
+    class FakeDryRunRunner:
+        def __init__(self, **kwargs):
+            observed.append(kwargs["writeback_config"])
+
+        def __call__(self, message):
+            return TriageExecutionResult(
+                ready=True,
+                all_security_gates_passed=True,
+                reason_code="PASSED",
+                analysis_hash="b" * 64,
+                comment_hash="c" * 64,
+                writeback_mode="dry-run",
+                writeback_attempted=False,
+                sentinel_comment_published=False,
+            )
+
+    processed = []
+
+    def receive(**kwargs):
+        fixture = Path(__file__).parent / "fixtures" / "synthetic_dispatch_message.json"
+        processed.append(kwargs["processor"](fixture.read_bytes()))
+        return SimpleNamespace(settlement_succeeded=True)
+
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "dry-run",
+    }
+    monkeypatch.setattr(run_service_bus_worker, "LiveTriageRunner", FakeDryRunRunner)
+    monkeypatch.setattr(run_service_bus_worker, "receive_and_process_once", receive)
+
+    assert run_service_bus_worker.main(
+        ["--dry-run", "--once", "--live-service-bus"], environ=values
+    ) == 0
+    assert len(observed) == 1
+    assert observed[0].mode == "dry-run"
+    assert processed[0].writeback_attempted is False
+    assert processed[0].sentinel_comment_published is False
+    assert processed[0].actions_executed_by_ai == "none"
 
 
 def test_live_dryrun_default_and_future_production_idempotency_paths_are_separate() -> None:
