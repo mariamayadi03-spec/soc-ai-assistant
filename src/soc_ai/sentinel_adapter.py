@@ -219,8 +219,8 @@ def _extract_entities(
         if kind in {"ip", "ipaddress"}:
             raw_address = properties.get("address")
             try:
-                address = str(ip_address(str(raw_address)))
-            except ValueError:
+                address = str(ip_address(str(raw_address).strip()))
+            except (AttributeError, ValueError):
                 findings.append(
                     AdapterFinding(
                         field_path=f"entities[{index}].properties.address",

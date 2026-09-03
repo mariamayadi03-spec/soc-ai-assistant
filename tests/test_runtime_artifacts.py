@@ -31,6 +31,21 @@ def test_atomic_artifact_writing_leaves_no_temporary_file(tmp_path: Path) -> Non
     assert list(selected.job_directory.glob("*.tmp")) == []
 
 
+def test_sanitized_analysis_validation_artifact_is_permitted(tmp_path: Path) -> None:
+    selected = writer(tmp_path)
+    selected.write_artifacts(
+        {
+            "analysis_validation.json": {
+                "schema_version": "1.0",
+                "overall_passed": False,
+                "failed_control_count": 1,
+                "controls": [],
+            }
+        }
+    )
+    assert (selected.job_directory / "analysis_validation.json").exists()
+
+
 def test_runtime_directory_traversal_is_rejected(tmp_path: Path) -> None:
     root = tmp_path / "repo"
     root.mkdir()

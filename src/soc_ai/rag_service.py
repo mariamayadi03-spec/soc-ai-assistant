@@ -31,7 +31,7 @@ class OllamaEmbeddingGenerator:
         *,
         endpoint: str = "http://127.0.0.1:11434",
         model: str = "embeddinggemma",
-        timeout_seconds: float = 60.0,
+        timeout_seconds: float = 180.0,
         backend: object | None = None,
     ) -> None:
         parsed = urlsplit(endpoint)
@@ -45,7 +45,7 @@ class OllamaEmbeddingGenerator:
             or parsed.path not in {"", "/"}
         ):
             raise RAGSecurityError("OLLAMA_ENDPOINT_REJECTED")
-        if not math.isfinite(timeout_seconds) or not 1 <= timeout_seconds <= 300:
+        if not math.isfinite(timeout_seconds) or not 30 <= timeout_seconds <= 600:
             raise RAGSecurityError("EMBEDDING_TIMEOUT_INVALID")
         self._endpoint = endpoint.rstrip("/")
         self._model = model
@@ -65,8 +65,16 @@ class OllamaEmbeddingGenerator:
     def embed(self, texts: list[str]) -> list[list[float]]:
         if not texts or len(texts) > 5_001 or any(len(text) > 12_000 for text in texts):
             raise RAGSecurityError("EMBEDDING_INPUT_REJECTED")
+        backend = self._get_backend()
         try:
-            response = self._get_backend().embed(model=self._model, input=texts)
+            response = backend.embed(model=self._model, input=texts)
+        except TimeoutError:
+            raise RAGSecurityError("EMBEDDING_TIMEOUT") from None
+        except Exception as error:
+            if "timeout" in type(error).__name__.casefold():
+                raise RAGSecurityError("EMBEDDING_TIMEOUT") from None
+            raise RAGSecurityError("EMBEDDING_INVOCATION_FAILED") from None
+        try:
             embeddings = (
                 response["embeddings"]
                 if isinstance(response, dict)
@@ -75,11 +83,7 @@ class OllamaEmbeddingGenerator:
             result = [[float(value) for value in vector] for vector in embeddings]
         except RAGSecurityError:
             raise
-        except TimeoutError:
-            raise RAGSecurityError("EMBEDDING_TIMEOUT") from None
-        except Exception as error:
-            if "timeout" in type(error).__name__.casefold():
-                raise RAGSecurityError("EMBEDDING_TIMEOUT") from None
+        except Exception:
             raise RAGSecurityError("EMBEDDING_RESPONSE_INVALID") from None
         if len(result) != len(texts):
             raise RAGSecurityError("EMBEDDING_RESPONSE_INVALID")

@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from soc_ai.config import ConfigurationError, load_config
+from soc_ai.config import ConfigurationError, load_config, load_ollama_config
 
 
 def synthetic_environment() -> dict[str, str]:
@@ -87,3 +87,24 @@ def test_uuid_configuration_is_validated_safely(variable_name: str) -> None:
 
     assert str(error.value) == f"Invalid configuration variable: {variable_name}"
     assert "/subscriptions/" not in str(error.value)
+
+
+def test_ollama_timeout_defaults_to_180_seconds() -> None:
+    assert load_ollama_config({}).ollama_timeout_seconds == 180
+
+
+def test_configured_ollama_timeout_is_accepted() -> None:
+    assert load_ollama_config(
+        {"SOC_AI_OLLAMA_TIMEOUT_SECONDS": "240"}
+    ).ollama_timeout_seconds == 240
+
+
+@pytest.mark.parametrize("value", ["29", "601", "180.0", "abc", "", "   ", "-30"])
+def test_invalid_ollama_timeout_is_rejected_safely(value: str) -> None:
+    with pytest.raises(ConfigurationError) as captured:
+        load_ollama_config({"SOC_AI_OLLAMA_TIMEOUT_SECONDS": value})
+    assert str(captured.value) == (
+        "Invalid configuration variable: SOC_AI_OLLAMA_TIMEOUT_SECONDS"
+    )
+    if value.strip():
+        assert value.strip() not in str(captured.value)

@@ -158,3 +158,23 @@ def test_embedding_adapter_makes_no_call_during_construction() -> None:
     backend = Backend()
     OllamaEmbeddingGenerator(backend=backend)
     assert backend.calls == 0
+
+
+def test_embedding_adapter_supports_typed_sdk_response() -> None:
+    import ollama
+
+    class Backend:
+        def embed(self, **kwargs):
+            return ollama.EmbedResponse(embeddings=[[0.1, 0.2]])
+
+    assert OllamaEmbeddingGenerator(backend=Backend()).embed(["synthetic"]) == [[0.1, 0.2]]
+
+
+def test_embedding_invocation_failure_is_classified_safely() -> None:
+    class Backend:
+        def embed(self, **kwargs):
+            raise RuntimeError("unsafe details")
+
+    with pytest.raises(RAGSecurityError, match="EMBEDDING_INVOCATION_FAILED") as captured:
+        OllamaEmbeddingGenerator(backend=Backend()).embed(["synthetic"])
+    assert "unsafe details" not in str(captured.value)

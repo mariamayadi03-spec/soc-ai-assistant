@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
+from soc_ai.analysis_validator import (
+    build_authorized_entity_allowlist,
+    validate_analysis,
+)
 from soc_ai.models import DispatchMessage, calculate_idempotency_key
+from soc_ai.rag_service import RAGResult, RetrievedChunk
 from soc_ai.sentinel_adapter import (
     authorize_related_analytic_rules,
     retrieve_authorized_runtime_incident,
@@ -213,6 +218,133 @@ def test_generic_ip_is_not_assigned_a_direction() -> None:
     assert runtime.ip_addresses == ["198.51.100.25"]
     assert "198.51.100.25" not in runtime.source_ips
     assert "198.51.100.25" not in runtime.destination_ips
+
+
+def test_generic_sentinel_ip_uses_ip_addresses_and_is_canonicalized() -> None:
+    reader = FakeReader()
+    reader.entities = {
+        "entities": [
+            {
+                "kind": "Ip",
+                "properties": {"address": " 2001:0db8:0:0:0:0:0:5 "},
+            }
+        ]
+    }
+    runtime = retrieve(reader).runtime_incident
+    sanitized = retrieve(reader).sanitization_result.sanitized_incident
+    assert runtime.ip_addresses == ["2001:db8::5"]
+    assert sanitized.ip_addresses == ["2001:db8::5"]
+    assert runtime.source_ips == []
+    assert runtime.destination_ips == []
+
+
+def _generic_ip_validation(
+    model_value: str | tuple[str, ...],
+    *,
+    sentinel_values: tuple[str, ...] = ("192.0.2.44",),
+):
+    reader = FakeReader()
+    reader.entities = {
+        "entities": [
+            {"kind": "Ip", "properties": {"address": address}}
+            for address in sentinel_values
+        ]
+    }
+    retrieved = retrieve(reader)
+    sanitized = retrieved.sanitization_result.sanitized_incident
+    allowlist = build_authorized_entity_allowlist(sanitized)
+    analysis = fixture("valid_ai_analysis.json")
+    model_values = (model_value,) if isinstance(model_value, str) else model_value
+    analysis["key_entities"] = [
+        {"entity_type": "ip", "value": value, "role": "related"}
+        for value in model_values
+    ]
+    rag = RAGResult(
+        chunks=[
+            RetrievedChunk(
+                chunk_id="chunk-" + "a" * 20,
+                document_id="doc-" + "b" * 20,
+                source="knowledge_base/runbooks/synthetic.md",
+                heading="Investigation",
+                content="Approved TA0011 Command and Control guidance.",
+                score=1.0,
+            )
+        ],
+        citation_allowlist=[
+            ("knowledge_base/runbooks/synthetic.md", "Investigation")
+        ],
+        quarantine_findings=[],
+    )
+    result = validate_analysis(analysis, incident=sanitized, rag_result=rag)
+    entity_control = next(
+        control
+        for control in result.validation_report.controls
+        if control.control_id == "ENTITY_GROUNDING"
+    )
+    return retrieved, allowlist, result, entity_control
+
+
+def test_sentinel_generic_ip_to_grounding_integration_passes() -> None:
+    retrieved, allowlist, result, entity_control = _generic_ip_validation(
+        "192.0.2.44"
+    )
+    assert retrieved.runtime_incident.ip_addresses == ["192.0.2.44"]
+    assert retrieved.sanitization_result.sanitized_incident.ip_addresses == [
+        "192.0.2.44"
+    ]
+    assert allowlist.generic_ips == frozenset({"192.0.2.44"})
+    assert result.valid_for_advisory is True
+    assert entity_control.passed is True
+    assert entity_control.safe_details["authorized_entity_counts"]["generic_ip"] == 1
+    assert entity_control.safe_details["generated_ip_diagnostics"] == {
+        "valid_ip_count": 1,
+        "invalid_ip_count": 0,
+        "exact_canonical_match_count": 1,
+        "unmatched_valid_ip_count": 0,
+        "extra_text_count": 0,
+        "whitespace_only_difference_count": 0,
+    }
+    assert "192.0.2.44" not in result.validation_report.model_dump_json()
+
+
+def test_two_sentinel_generic_ips_to_complete_validation_pass() -> None:
+    addresses = ("192.0.2.44", "203.0.113.77")
+    retrieved, allowlist, result, entity_control = _generic_ip_validation(
+        addresses,
+        sentinel_values=addresses,
+    )
+    assert retrieved.runtime_incident.ip_addresses == list(addresses)
+    assert allowlist.all_ips == frozenset(addresses)
+    diagnostics = entity_control.safe_details["generated_ip_diagnostics"]
+    assert diagnostics["valid_ip_count"] == 2
+    assert diagnostics["exact_canonical_match_count"] == 2
+    assert diagnostics["unmatched_valid_ip_count"] == 0
+    assert entity_control.violation_count == 0
+    assert entity_control.passed is True
+    assert entity_control.reason_code == "PASSED"
+    assert result.valid_for_advisory is True
+
+
+def test_descriptive_model_ip_fails_with_count_only_diagnostics() -> None:
+    generated_value = "192.0.2.44 (synthetic label)"
+    _, _, result, entity_control = _generic_ip_validation(generated_value)
+    diagnostics = entity_control.safe_details["generated_ip_diagnostics"]
+    assert result.valid_for_advisory is False
+    assert diagnostics["invalid_ip_count"] == 1
+    assert diagnostics["extra_text_count"] == 1
+    assert diagnostics["exact_canonical_match_count"] == 0
+    assert generated_value not in result.validation_report.model_dump_json()
+
+
+def test_different_valid_model_ip_fails_with_count_only_diagnostics() -> None:
+    generated_value = "203.0.113.77"
+    _, _, result, entity_control = _generic_ip_validation(generated_value)
+    diagnostics = entity_control.safe_details["generated_ip_diagnostics"]
+    assert result.valid_for_advisory is False
+    assert diagnostics["valid_ip_count"] == 1
+    assert diagnostics["unmatched_valid_ip_count"] == 1
+    assert diagnostics["exact_canonical_match_count"] == 0
+    assert generated_value not in result.validation_report.model_dump_json()
 
 
 def test_explicit_ip_roles_are_preserved() -> None:

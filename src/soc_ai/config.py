@@ -46,6 +46,9 @@ _PLACEHOLDER_WORDS = {
     "TODO",
 }
 _ANGLE_PLACEHOLDER = re.compile(r"^<[^<>]+>$")
+_OLLAMA_MODEL_NAME = re.compile(
+    r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}(?::[A-Za-z0-9][A-Za-z0-9._-]{0,127})?$"
+)
 
 
 class ConfigurationError(RuntimeError):
@@ -87,8 +90,20 @@ class LiveAIDryRunConfig(SentinelReadConfig):
     chat_model: str = Field(repr=False)
     embedding_model: str = Field(repr=False)
     ollama_endpoint: str = Field(repr=False)
+    ollama_timeout_seconds: int = Field(ge=30, le=600)
     knowledge_base_directory: Path = Field(repr=False)
     runtime_directory: Path = Field(repr=False)
+
+
+class OllamaConfig(BaseModel):
+    """Local model settings that require no Azure configuration."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    chat_model: str = Field(repr=False)
+    embedding_model: str = Field(repr=False)
+    ollama_endpoint: str = Field(repr=False)
+    ollama_timeout_seconds: int = Field(ge=30, le=600)
 
 
 def _contains_control_characters(value: str) -> bool:
@@ -165,6 +180,60 @@ def _repository_path(
     return resolved
 
 
+def load_ollama_config(
+    environ: Mapping[str, str] | None = None,
+) -> OllamaConfig:
+    """Load only loopback Ollama settings, with secure local defaults."""
+
+    source = os.environ if environ is None else environ
+    chat_model = _read_optional_value(source, "SOC_AI_CHAT_MODEL", "phi4-mini")
+    embedding_model = _read_optional_value(
+        source, "SOC_AI_EMBEDDING_MODEL", "embeddinggemma"
+    )
+    for value, variable_name in (
+        (chat_model, "SOC_AI_CHAT_MODEL"),
+        (embedding_model, "SOC_AI_EMBEDDING_MODEL"),
+    ):
+        if not _OLLAMA_MODEL_NAME.fullmatch(value):
+            raise ConfigurationError(
+                f"Invalid configuration variable: {variable_name}"
+            )
+    endpoint = _read_optional_value(
+        source, "SOC_AI_OLLAMA_ENDPOINT", "http://127.0.0.1:11434"
+    )
+    timeout_value = _read_optional_value(
+        source, "SOC_AI_OLLAMA_TIMEOUT_SECONDS", "180"
+    )
+    if not re.fullmatch(r"[0-9]+", timeout_value):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_OLLAMA_TIMEOUT_SECONDS"
+        )
+    timeout_seconds = int(timeout_value)
+    if not 30 <= timeout_seconds <= 600:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_OLLAMA_TIMEOUT_SECONDS"
+        )
+    parsed = urlsplit(endpoint)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+        or parsed.path not in {"", "/"}
+    ):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_OLLAMA_ENDPOINT"
+        )
+    return OllamaConfig(
+        chat_model=chat_model,
+        embedding_model=embedding_model,
+        ollama_endpoint=endpoint.rstrip("/"),
+        ollama_timeout_seconds=timeout_seconds,
+    )
+
+
 def load_config(environ: Mapping[str, str] | None = None) -> AutomationConfig:
     """Load configuration exclusively from the supplied mapping or process env."""
 
@@ -228,26 +297,7 @@ def load_live_ai_dry_run_config(
         if repository_root is None
         else repository_root
     )
-    chat_model = _read_optional_value(source, "SOC_AI_CHAT_MODEL", "phi4-mini")
-    embedding_model = _read_optional_value(
-        source, "SOC_AI_EMBEDDING_MODEL", "embeddinggemma"
-    )
-    endpoint = _read_optional_value(
-        source, "SOC_AI_OLLAMA_ENDPOINT", "http://127.0.0.1:11434"
-    )
-    parsed = urlsplit(endpoint)
-    if (
-        parsed.scheme not in {"http", "https"}
-        or parsed.hostname not in {"localhost", "127.0.0.1", "::1"}
-        or parsed.username is not None
-        or parsed.password is not None
-        or parsed.query
-        or parsed.fragment
-        or parsed.path not in {"", "/"}
-    ):
-        raise ConfigurationError(
-            "Invalid configuration variable: SOC_AI_OLLAMA_ENDPOINT"
-        )
+    ollama = load_ollama_config(source)
     knowledge = _repository_path(
         root,
         _read_optional_value(
@@ -263,9 +313,10 @@ def load_live_ai_dry_run_config(
     )
     return LiveAIDryRunConfig(
         **read_config.model_dump(),
-        chat_model=chat_model,
-        embedding_model=embedding_model,
-        ollama_endpoint=endpoint.rstrip("/"),
+        chat_model=ollama.chat_model,
+        embedding_model=ollama.embedding_model,
+        ollama_endpoint=ollama.ollama_endpoint,
+        ollama_timeout_seconds=ollama.ollama_timeout_seconds,
         knowledge_base_directory=knowledge,
         runtime_directory=runtime,
     )

@@ -18,6 +18,7 @@ PERMITTED_ARTIFACTS = frozenset(
         "validated_analysis.json",
         "advisory_comment_preview.txt",
         "validation_result.json",
+        "analysis_validation.json",
         "dry_run_receipt.json",
     }
 )

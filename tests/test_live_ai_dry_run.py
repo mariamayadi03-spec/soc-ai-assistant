@@ -2,13 +2,19 @@ import copy
 import inspect
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 import run_live_ai_dry_run as live_cli
 from soc_ai.analysis_models import AIAnalysis
 from soc_ai.auth import DevelopmentAuthenticationError
-from soc_ai.model_client import ModelGenerationError
+from soc_ai.model_client import (
+    ModelGenerationError,
+    ModelStructuralDiagnostics,
+    OllamaChatModel,
+    build_ollama_generation_schema,
+)
 from soc_ai.rag_service import RAGResult, RAGSecurityError, RetrievedChunk
 from soc_ai.sentinel_client import SentinelReadClient
 
@@ -111,7 +117,20 @@ class FakeChat:
 
     def generate_analysis(self, **kwargs):
         if self.failure:
-            raise ModelGenerationError(self.failure)
+            diagnostics = None
+            if self.failure == "MODEL_REPAIR_FAILED":
+                diagnostics = ModelStructuralDiagnostics(
+                    response_received=True,
+                    output_character_count_bucket="1025-4096",
+                    done_reason="stop",
+                    json_parsing_passed=True,
+                    schema_validation_passed=False,
+                    repair_attempted=True,
+                    error_locations=["$.limitations"],
+                    error_types=["missing"],
+                    final_reason_code="MODEL_REPAIR_FAILED",
+                )
+            raise ModelGenerationError(self.failure, diagnostics=diagnostics)
         return AIAnalysis.model_validate(self.data)
 
 
@@ -125,18 +144,30 @@ def execute(
     rag_failure=None,
     chat_data=None,
     chat_failure=None,
+    chat_factory_override=None,
+    environ_override=None,
 ):
     lines = []
     selected_embedding = embedding or FakeEmbedding()
+    def fake_ollama_check(**kwargs):
+        return SimpleNamespace(
+            backend=object(),
+            chat_model=kwargs["chat_model"],
+            embedding_model=kwargs["embedding_model"],
+        )
     code = live_cli.run_live_ai_dry_run(
         arguments() if argv is None else argv,
-        environ=environment(tmp_path),
+        environ=environ_override or environment(tmp_path),
         credential_factory=credential_factory,
         transport_factory=lambda: object(),
         client_factory=lambda **kwargs: client or FakeClient(),
         embedding_factory=lambda **kwargs: selected_embedding,
         rag_factory=lambda **kwargs: FakeRAG(kwargs["embedding_generator"], rag_failure),
-        chat_factory=lambda **kwargs: FakeChat(data=chat_data, failure=chat_failure),
+        chat_factory=(
+            chat_factory_override
+            or (lambda **kwargs: FakeChat(data=chat_data, failure=chat_failure))
+        ),
+        ollama_check_factory=fake_ollama_check,
         output=lines.append,
     )
     return code, "\n".join(lines), tmp_path / ".runtime"
@@ -164,6 +195,7 @@ def test_successful_fake_end_to_end_pipeline(tmp_path: Path) -> None:
     assert {path.name for path in job_files(runtime)} == {
         "sanitized_incident.json", "retrieval_manifest.json", "validated_analysis.json",
         "advisory_comment_preview.txt", "validation_result.json", "dry_run_receipt.json",
+        "analysis_validation.json",
     }
 
 
@@ -258,7 +290,7 @@ def test_sanitization_rejection(tmp_path: Path) -> None:
         ("EMBEDDING_CLIENT_UNAVAILABLE", None, "OLLAMA_UNAVAILABLE"),
         ("KNOWLEDGE_ROOT_REJECTED", None, "RAG_REJECTED"),
         (None, "MODEL_CLIENT_UNAVAILABLE", "OLLAMA_UNAVAILABLE"),
-        (None, "MODEL_TIMEOUT", "MODEL_TIMEOUT"),
+        (None, "MODEL_INVOCATION_TIMEOUT", "MODEL_INVOCATION_TIMEOUT"),
         (None, "MODEL_SCHEMA_REJECTED", "MODEL_OUTPUT_INVALID"),
     ],
 )
@@ -273,19 +305,111 @@ def test_embedding_failure(tmp_path: Path) -> None:
     assert code != 0 and output == "[FAIL] EMBEDDING_FAILED"
 
 
+def test_failed_model_repair_writes_only_safe_diagnostics_and_no_preview(
+    tmp_path: Path,
+) -> None:
+    code, output, runtime = execute(tmp_path, chat_failure="MODEL_REPAIR_FAILED")
+    assert code != 0
+    assert output == "[FAIL] MODEL_REPAIR_FAILED"
+    files = job_files(runtime)
+    assert {path.name for path in files} == {"dry_run_receipt.json"}
+    receipt = json.loads(files[0].read_text())
+    assert receipt["final_reason_code"] == "MODEL_REPAIR_FAILED"
+    assert receipt["done_reason"] == "stop"
+    assert receipt["repair_attempted"] is True
+    assert receipt["json_parsing_passed"] is True
+    assert receipt["schema_validation_passed"] is False
+    assert receipt["error_locations"] == ["$.limitations"]
+    assert receipt["error_types"] == ["missing"]
+    serialized = json.dumps(receipt)
+    assert "raw_model" not in serialized.casefold()
+    assert "prompt" not in serialized.casefold()
+
+
+def test_raw_invalid_model_output_is_neither_printed_nor_written(tmp_path: Path) -> None:
+    marker = "RAW_MODEL_OUTPUT_MUST_NOT_LEAK"
+
+    class Backend:
+        def chat(self, **kwargs):
+            return {"message": {"content": f"not-json-{marker}"}, "done_reason": "stop"}
+
+    code, output, runtime = execute(
+        tmp_path,
+        chat_factory_override=lambda **kwargs: OllamaChatModel(
+            backend=Backend(),
+            model=kwargs["model"],
+        ),
+    )
+    assert code != 0
+    assert output == "[FAIL] MODEL_JSON_INVALID"
+    assert marker not in output
+    for path in job_files(runtime):
+        assert marker not in path.read_text(encoding="utf-8")
+    assert all(
+        path.name != "advisory_comment_preview.txt" for path in job_files(runtime)
+    )
+
+
+def test_timeout_receipt_contains_only_safe_bounded_diagnostics(tmp_path: Path) -> None:
+    import httpx
+
+    sensitive = "secret prompt and token must not leak"
+
+    class Backend:
+        def chat(self, **kwargs):
+            raise httpx.ReadTimeout(sensitive)
+
+    values = environment(tmp_path)
+    values["SOC_AI_OLLAMA_TIMEOUT_SECONDS"] = "240"
+    code, output, runtime = execute(
+        tmp_path,
+        environ_override=values,
+        chat_factory_override=lambda **kwargs: OllamaChatModel(
+            backend=Backend(),
+            model=kwargs["model"],
+            timeout_seconds=kwargs["timeout_seconds"],
+        ),
+    )
+    assert code != 0
+    assert output == "[FAIL] MODEL_INVOCATION_TIMEOUT"
+    receipt_path = next(runtime.glob("live-ai-dry-run/*/dry_run_receipt.json"))
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["phase"] == "chat_invocation"
+    assert receipt["configured_timeout_seconds"] == 240
+    assert receipt["exception_type"] == "ReadTimeout"
+    assert receipt["response_received"] is False
+    assert "model_output_character_count" not in receipt
+    assert "done_reason" not in receipt
+    assert sensitive not in json.dumps(receipt)
+    assert "advisory_comment_preview.txt" not in {
+        path.name for path in job_files(runtime)
+    }
+
+
 @pytest.mark.parametrize(
-    "mutator",
+    ("mutator", "control_id", "reason_code"),
     [
-        lambda data: data["key_entities"].__setitem__(0, {"entity_type": "ip", "value": "203.0.113.250", "role": "source"}),
-        lambda data: data["citations"].__setitem__(0, {"source": "knowledge_base/unapproved.md", "heading": "Nope"}),
-        lambda data: data["recommended_response"][0].__setitem__("action", "Block the IP"),
+        (lambda data: data["key_entities"].__setitem__(0, {"entity_type": "ip", "value": "203.0.113.250", "role": "source"}), "ENTITY_GROUNDING", "UNAUTHORIZED_ENTITY"),
+        (lambda data: data["citations"].__setitem__(0, {"source": "knowledge_base/unapproved.md", "heading": "Nope"}), "CITATION_GROUNDING", "UNAUTHORIZED_CITATION"),
+        (lambda data: data["recommended_response"][0].__setitem__("action", "Block the IP"), "RECOMMENDATION_GROUNDING", "UNGROUNDED_RECOMMENDATION"),
     ],
 )
-def test_analysis_validation_failures_produce_no_preview(tmp_path: Path, mutator) -> None:
+def test_analysis_validation_failures_produce_sanitized_report_and_no_preview(
+    tmp_path: Path, mutator, control_id, reason_code
+) -> None:
     data = analysis_data()
     mutator(data)
     code, output, runtime = execute(tmp_path, chat_data=data)
-    assert code != 0 and output == "[FAIL] ANALYSIS_VALIDATION_FAILED"
+    assert code != 0
+    assert f"[FAIL] {control_id} - {reason_code} - violations=1" in output
+    assert output.splitlines()[-1] == "[FAIL] ANALYSIS_VALIDATION_FAILED"
+    report_path = next(runtime.glob("live-ai-dry-run/*/analysis_validation.json"))
+    receipt_path = next(runtime.glob("live-ai-dry-run/*/dry_run_receipt.json"))
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["validation_report_created"] is True
+    assert receipt["failed_control_count"] == report["failed_control_count"]
+    assert "controls" not in receipt
     assert all(path.name != "advisory_comment_preview.txt" for path in job_files(runtime))
 
 
@@ -296,6 +420,8 @@ def test_success_receipt_and_preview_are_nonpublishing(tmp_path: Path) -> None:
     receipt = json.loads(receipt_path.read_text())
     assert receipt["sentinel_comment_published"] is False
     assert receipt["actions_executed_by_ai"] == "none"
+    assert receipt["validation_report_created"] is True
+    assert receipt["failed_control_count"] == 0
     preview = next(runtime.glob("live-ai-dry-run/*/advisory_comment_preview.txt")).read_text()
     assert preview.startswith("AI TRIAGE - ADVISORY")
     assert "[DRY-RUN] No Sentinel comment was published." in output
@@ -332,3 +458,188 @@ def test_pytest_uses_repository_local_temporary_storage() -> None:
     assert ".runtime/pytest/<random-guid>" in documentation
     assert '[guid]::NewGuid().ToString()' in documentation
     assert '--basetemp="$pytestBaseTemp"' in documentation
+
+
+def test_check_ollama_uses_no_azure_and_no_chat_generation() -> None:
+    calls = {"check": 0, "credential": 0, "chat": 0}
+
+    def check(**kwargs):
+        calls["check"] += 1
+        assert kwargs["minimal_embedding"] is True
+        return SimpleNamespace(
+            backend=object(),
+            chat_model="phi4-mini:latest",
+            embedding_model="embeddinggemma:latest",
+        )
+
+    lines = []
+    code = live_cli.run_live_ai_dry_run(
+        ["--check-ollama"],
+        environ={},
+        credential_factory=lambda mode: calls.__setitem__("credential", 1),
+        chat_factory=lambda **kwargs: calls.__setitem__("chat", 1),
+        ollama_check_factory=check,
+        output=lines.append,
+    )
+    assert code == 0
+    assert calls == {"check": 1, "credential": 0, "chat": 0}
+    assert lines == [
+        "[PASS] Ollama loopback endpoint available.",
+        "[PASS] Chat model available: phi4-mini",
+        "[PASS] Embedding model available: embeddinggemma",
+        "[PASS] Minimal embedding test succeeded.",
+        "[READY] Ollama adapter check passed.",
+    ]
+
+
+def test_check_structured_output_uses_production_schema_and_no_azure() -> None:
+    calls = {"discovery": 0, "credential": 0, "chat": 0}
+
+    def discovery(**kwargs):
+        calls["discovery"] += 1
+        assert kwargs["minimal_embedding"] is False
+        return SimpleNamespace(
+            backend=object(),
+            chat_model="phi4-mini:latest",
+            embedding_model="embeddinggemma:latest",
+        )
+
+    class DiagnosticChat:
+        def __init__(self, **kwargs):
+            self.last_diagnostics = ModelStructuralDiagnostics(
+                response_received=True,
+                output_character_count_bucket="1025-4096",
+                done_reason="stop",
+                json_parsing_passed=True,
+                schema_validation_passed=True,
+                repair_attempted=False,
+                schema_keyword_names=["$defs", "$ref", "properties", "required"],
+                final_reason_code="MODEL_OUTPUT_VALID",
+            )
+
+        def generate_analysis(self, **kwargs):
+            calls["chat"] += 1
+            assert kwargs["output_schema"] == AIAnalysis.model_json_schema()
+            compatible = build_ollama_generation_schema(AIAnalysis)
+            assert json.dumps(compatible, sort_keys=True, separators=(",", ":")) in kwargs["user_prompt"]
+            return AIAnalysis.model_validate(analysis_data())
+
+    lines = []
+    code = live_cli.run_live_ai_dry_run(
+        ["--check-structured-output"],
+        environ={},
+        credential_factory=lambda mode: calls.__setitem__("credential", 1),
+        ollama_check_factory=discovery,
+        chat_factory=DiagnosticChat,
+        output=lines.append,
+    )
+    assert code == 0
+    assert calls == {"discovery": 1, "credential": 0, "chat": 1}
+    assert lines[0] == "[PASS] Structured output validated with the production generation schema."
+    assert all(line.startswith("[PASS]") for line in lines)
+
+
+def test_response_error_failure_receipt_is_sanitized(tmp_path: Path) -> None:
+    import ollama
+
+    marker = "RAW_OLLAMA_REJECTION_MUST_NOT_LEAK"
+
+    class Backend:
+        def chat(self, **kwargs):
+            raise ollama.ResponseError(
+                f"JSON schema grammar rejected {marker}", status_code=400
+            )
+
+    code, output, runtime = execute(
+        tmp_path,
+        chat_factory_override=lambda **kwargs: OllamaChatModel(
+            backend=Backend(),
+            model=kwargs["model"],
+            timeout_seconds=kwargs["timeout_seconds"],
+        ),
+    )
+    assert code != 0
+    assert output == "[FAIL] MODEL_REQUEST_SCHEMA_REJECTED"
+    receipt_path = next(runtime.glob("live-ai-dry-run/*/dry_run_receipt.json"))
+    receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
+    assert receipt["exception_type"] == "ResponseError"
+    assert receipt["http_status_code"] == 400
+    assert receipt["reason_code"] == "MODEL_REQUEST_SCHEMA_REJECTED"
+    assert receipt["schema_character_count_bucket"]
+    assert receipt["schema_keyword_names"]
+    assert receipt["response_received"] is False
+    assert marker not in json.dumps(receipt)
+    assert "advisory_comment_preview.txt" not in {
+        path.name for path in job_files(runtime)
+    }
+
+
+def test_validation_report_is_written_before_failure_receipt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    calls = []
+    original = live_cli.RuntimeArtifactWriter.write_artifacts
+
+    def recording_write(self, artifacts):
+        calls.append(tuple(artifacts))
+        return original(self, artifacts)
+
+    monkeypatch.setattr(
+        live_cli.RuntimeArtifactWriter, "write_artifacts", recording_write
+    )
+    data = analysis_data()
+    data["key_entities"][0]["value"] = "203.0.113.250"
+    code, _, _ = execute(tmp_path, chat_data=data)
+    assert code != 0
+    assert calls[0] == ("analysis_validation.json",)
+    assert calls[1] == ("dry_run_receipt.json",)
+
+
+def test_validation_artifacts_exclude_rejected_values_and_sensitive_content(
+    tmp_path: Path,
+) -> None:
+    unauthorized = "203.0.113.250"
+    secret = "password=RAW_AI_SECRET"
+    data = analysis_data()
+    data["key_entities"][0]["value"] = unauthorized
+    data["limitations"] = [secret]
+    code, output, runtime = execute(tmp_path, chat_data=data)
+    assert code != 0
+    serialized = "\n".join(
+        path.read_text(encoding="utf-8") for path in job_files(runtime)
+    )
+    assert unauthorized not in serialized
+    assert secret not in serialized
+    assert unauthorized not in output
+    assert secret not in output
+
+
+def test_validator_exception_still_creates_sanitized_report_and_receipt(
+    tmp_path: Path, monkeypatch
+) -> None:
+    import soc_ai.triage_orchestrator as orchestrator_module
+    from soc_ai.analysis_validator import (
+        AnalysisValidationError,
+        validator_exception_report,
+    )
+
+    marker = "RAW_VALIDATOR_EXCEPTION_MUST_NOT_LEAK"
+
+    def fail(*args, **kwargs):
+        try:
+            raise RuntimeError(marker)
+        except RuntimeError:
+            raise AnalysisValidationError(validator_exception_report()) from None
+
+    monkeypatch.setattr(orchestrator_module, "validate_analysis", fail)
+    code, output, runtime = execute(tmp_path)
+    assert code != 0
+    assert output.splitlines()[-1] == "[FAIL] ANALYSIS_VALIDATION_FAILED"
+    files = {path.name: path for path in job_files(runtime)}
+    assert set(files) == {"analysis_validation.json", "dry_run_receipt.json"}
+    report = json.loads(files["analysis_validation.json"].read_text(encoding="utf-8"))
+    receipt = json.loads(files["dry_run_receipt.json"].read_text(encoding="utf-8"))
+    assert report["failed_control_count"] == 11
+    assert receipt["validation_report_created"] is True
+    assert receipt["failed_control_count"] == 11
+    assert marker not in json.dumps({"output": output, "report": report, "receipt": receipt})

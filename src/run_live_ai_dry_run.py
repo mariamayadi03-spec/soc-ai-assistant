@@ -14,15 +14,29 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from soc_ai.analysis_models import AIAnalysis
+from soc_ai.analysis_validator import SanitizedValidationReport
 from soc_ai.auth import (
     DevelopmentAuthenticationError,
     DevelopmentTransportError,
     create_development_credential,
     create_development_transport,
 )
-from soc_ai.config import ConfigurationError, load_live_ai_dry_run_config
-from soc_ai.model_client import OllamaChatModel
+from soc_ai.config import (
+    ConfigurationError,
+    load_live_ai_dry_run_config,
+    load_ollama_config,
+)
+from soc_ai.model_client import (
+    ModelGenerationError,
+    ModelStructuralDiagnostics,
+    OllamaChatModel,
+    build_ollama_generation_schema,
+)
 from soc_ai.models import DispatchMessage, calculate_idempotency_key
+from soc_ai.ollama_adapter import (
+    OllamaAdapterError,
+    check_ollama_models,
+)
 from soc_ai.rag_service import ApprovedMarkdownLoader, OllamaEmbeddingGenerator, RAGService
 from soc_ai.runtime_artifacts import (
     ArtifactSecurityError,
@@ -63,9 +77,11 @@ class SafeArgumentParser(argparse.ArgumentParser):
 
 def build_parser() -> argparse.ArgumentParser:
     parser = SafeArgumentParser(description="Live nonpublishing grounded-AI dry run.")
-    parser.add_argument("--auth", required=True, choices=("azure-cli",))
-    parser.add_argument("--incident-resource-name", required=True)
-    parser.add_argument("--incident-number", required=True)
+    parser.add_argument("--check-ollama", action="store_true")
+    parser.add_argument("--check-structured-output", action="store_true")
+    parser.add_argument("--auth", choices=("azure-cli",))
+    parser.add_argument("--incident-resource-name")
+    parser.add_argument("--incident-number")
     parser.add_argument("--dry-run", action="store_true")
     return parser
 
@@ -77,16 +93,34 @@ def _sha256_bytes(value: bytes) -> str:
 def _failure_code(reason_code: str) -> str:
     if reason_code in {"EMBEDDING_CLIENT_UNAVAILABLE"}:
         return "OLLAMA_UNAVAILABLE"
+    if reason_code == "OLLAMA_MODEL_MISSING":
+        return "OLLAMA_MODEL_MISSING"
     if reason_code.startswith("EMBEDDING_"):
         return "EMBEDDING_FAILED"
     if reason_code.startswith(("RAG_", "KNOWLEDGE_")):
         return "RAG_REJECTED"
-    if reason_code in {"MODEL_CLIENT_UNAVAILABLE", "MODEL_GENERATION_FAILED"}:
+    if reason_code == "MODEL_CLIENT_UNAVAILABLE":
         return "OLLAMA_UNAVAILABLE"
-    if reason_code == "MODEL_TIMEOUT":
-        return "MODEL_TIMEOUT"
     if reason_code in {"MODEL_SCHEMA_REJECTED", "MODEL_RESPONSE_INVALID"}:
         return "MODEL_OUTPUT_INVALID"
+    if reason_code in {
+        "MODEL_JSON_MISSING",
+        "MODEL_JSON_INVALID",
+        "MODEL_OUTPUT_TRUNCATED",
+        "MODEL_SCHEMA_MISMATCH",
+        "MODEL_REPAIR_FAILED",
+    }:
+        return reason_code
+    if reason_code == "MODEL_INVOCATION_FAILED":
+        return "MODEL_INVOCATION_FAILED"
+    if reason_code in {"MODEL_TIMEOUT", "MODEL_INVOCATION_TIMEOUT"}:
+        return "MODEL_INVOCATION_TIMEOUT"
+    if reason_code in {
+        "MODEL_REQUEST_SCHEMA_REJECTED",
+        "MODEL_CONTEXT_LIMIT_EXCEEDED",
+        "MODEL_NOT_AVAILABLE",
+    }:
+        return reason_code
     return "ANALYSIS_VALIDATION_FAILED"
 
 
@@ -113,6 +147,9 @@ def _safe_failure_receipt(
     started_at: datetime,
     incident_number: int | None,
     reason_code: str,
+    model_diagnostics: Mapping[str, Any] | None = None,
+    failed_control_count: int | None = None,
+    validation_report_created: bool = False,
 ) -> None:
     if writer is None:
         return
@@ -125,7 +162,53 @@ def _safe_failure_receipt(
         "reason_code": reason_code,
         "actions_executed_by_ai": "none",
         "sentinel_comment_published": False,
+        "failed_control_count": failed_control_count,
+        "validation_report_created": validation_report_created,
     }
+    if model_diagnostics is not None:
+        response_received = bool(model_diagnostics.get("response_received", False))
+        receipt.update(
+            {
+                "phase": model_diagnostics.get("phase", "structured_output"),
+                "configured_timeout_seconds": model_diagnostics.get(
+                    "configured_timeout_seconds", 180
+                ),
+                "elapsed_duration_bucket": model_diagnostics.get(
+                    "elapsed_duration_bucket", "under-1-second"
+                ),
+                "exception_type": model_diagnostics.get("exception_type"),
+                "http_status_code": model_diagnostics.get("http_status_code"),
+                "schema_character_count_bucket": model_diagnostics.get(
+                    "schema_character_count_bucket", "1-4096"
+                ),
+                "schema_keyword_names": model_diagnostics.get(
+                    "schema_keyword_names", []
+                ),
+                "response_received": response_received,
+                "output_character_count_bucket": model_diagnostics.get(
+                    "output_character_count_bucket", "none"
+                ),
+                "json_parsing_passed": model_diagnostics.get(
+                    "json_parsing_passed", False
+                ),
+                "schema_validation_passed": model_diagnostics.get(
+                    "schema_validation_passed", False
+                ),
+                "repair_attempted": model_diagnostics.get(
+                    "repair_attempted", False
+                ),
+                "error_locations": model_diagnostics.get("error_locations", []),
+                "error_types": model_diagnostics.get("error_types", []),
+                "final_reason_code": model_diagnostics.get(
+                    "final_reason_code", reason_code
+                ),
+            }
+        )
+        if response_received:
+            receipt["model_output_character_count"] = model_diagnostics.get(
+                "model_output_character_count", 0
+            )
+            receipt["done_reason"] = model_diagnostics.get("done_reason")
     try:
         writer.write_artifacts({"dry_run_receipt.json": receipt})
     except ArtifactSecurityError:
@@ -139,15 +222,169 @@ def _fail(
     writer: RuntimeArtifactWriter | None,
     started_at: datetime,
     incident_number: int | None,
+    model_diagnostics: Mapping[str, Any] | None = None,
+    failed_control_count: int | None = None,
+    validation_report_created: bool = False,
 ) -> int:
     _safe_failure_receipt(
         writer,
         started_at=started_at,
         incident_number=incident_number,
         reason_code=reason_code,
+        model_diagnostics=model_diagnostics,
+        failed_control_count=failed_control_count,
+        validation_report_created=validation_report_created,
     )
     output(f"[FAIL] {reason_code}")
     return 1
+
+
+def _write_validation_report(
+    writer: RuntimeArtifactWriter,
+    report: SanitizedValidationReport,
+) -> None:
+    writer.write_artifacts(
+        {"analysis_validation.json": report.model_dump(mode="json")}
+    )
+
+
+def _emit_failed_controls(
+    report: SanitizedValidationReport,
+    output: Callable[[str], None],
+) -> None:
+    for control in report.controls:
+        if not control.passed:
+            output(
+                f"[FAIL] {control.control_id} - {control.reason_code} - "
+                f"violations={control.violation_count}"
+            )
+
+
+def run_ollama_check(
+    *,
+    environ: Mapping[str, str] | None = None,
+    ollama_check_factory: Callable[..., Any] = check_ollama_models,
+    output: Callable[[str], None] = print,
+) -> int:
+    """Check only loopback discovery and embedding; never authenticate to Azure."""
+
+    try:
+        config = load_ollama_config(environ)
+    except ConfigurationError:
+        output("[FAIL] CONFIGURATION_INVALID")
+        return 1
+    try:
+        ollama_check_factory(
+            endpoint=config.ollama_endpoint,
+            chat_model=config.chat_model,
+            embedding_model=config.embedding_model,
+            timeout_seconds=config.ollama_timeout_seconds,
+            minimal_embedding=True,
+        )
+    except OllamaAdapterError as error:
+        output(f"[FAIL] {error.diagnostic_text()}")
+        return 1
+    except Exception as error:
+        name = type(error).__name__
+        safe_name = name if name.isidentifier() and len(name) <= 100 else "Exception"
+        output(f"[FAIL] OLLAMA_UNAVAILABLE: OLLAMA_CHECK_FAILED: {safe_name}")
+        return 1
+
+    for line in (
+        "[PASS] Ollama loopback endpoint available.",
+        f"[PASS] Chat model available: {config.chat_model}",
+        f"[PASS] Embedding model available: {config.embedding_model}",
+        "[PASS] Minimal embedding test succeeded.",
+        "[READY] Ollama adapter check passed.",
+    ):
+        output(line)
+    return 0
+
+
+def _emit_structural_diagnostics(
+    diagnostics: ModelStructuralDiagnostics | None,
+    *,
+    status: str,
+    output: Callable[[str], None],
+) -> None:
+    if diagnostics is None:
+        return
+    values = (
+        ("response_received", str(diagnostics.response_received).lower()),
+        ("done_reason", diagnostics.done_reason or "none"),
+        ("output_character_count_bucket", diagnostics.output_character_count_bucket),
+        ("schema_character_count_bucket", diagnostics.schema_character_count_bucket),
+        ("schema_keyword_names", ",".join(diagnostics.schema_keyword_names)),
+        ("configured_timeout_seconds", str(diagnostics.configured_timeout_seconds)),
+        ("exception_type", diagnostics.exception_type or "none"),
+        ("http_status_code", str(diagnostics.http_status_code or "none")),
+        ("classified_reason_code", diagnostics.final_reason_code),
+    )
+    for name, value in values:
+        output(f"[{status}] {name}={value}")
+
+
+def run_structured_output_check(
+    *,
+    environ: Mapping[str, str] | None = None,
+    ollama_check_factory: Callable[..., Any] = check_ollama_models,
+    chat_factory: Callable[..., Any] = OllamaChatModel,
+    output: Callable[[str], None] = print,
+) -> int:
+    """Exercise only production structured generation with synthetic data."""
+
+    try:
+        config = load_ollama_config(environ)
+        discovery = ollama_check_factory(
+            endpoint=config.ollama_endpoint,
+            chat_model=config.chat_model,
+            embedding_model=config.embedding_model,
+            timeout_seconds=config.ollama_timeout_seconds,
+            minimal_embedding=False,
+        )
+        generation_schema = build_ollama_generation_schema(AIAnalysis)
+        prompt = "\n".join(
+            (
+                "Return a synthetic non-incident SOC analysis as JSON.",
+                "Use no real people, systems, addresses, identifiers, or events.",
+                "No action was executed and every response action requires approval.",
+                "OUTPUT_SCHEMA:",
+                json.dumps(generation_schema, sort_keys=True, separators=(",", ":")),
+            )
+        )
+        model = chat_factory(
+            endpoint=config.ollama_endpoint,
+            model=discovery.chat_model,
+            backend=discovery.backend,
+            timeout_seconds=config.ollama_timeout_seconds,
+        )
+        analysis = model.generate_analysis(
+            system_prompt="Produce only schema-constrained synthetic JSON.",
+            user_prompt=prompt,
+            output_schema=AIAnalysis.model_json_schema(),
+        )
+        AIAnalysis.model_validate(analysis)
+    except ConfigurationError:
+        output("[FAIL] CONFIGURATION_INVALID")
+        return 1
+    except OllamaAdapterError as error:
+        output(f"[FAIL] {error.reason_code}")
+        return 1
+    except ModelGenerationError as error:
+        output(f"[FAIL] {error.reason_code}")
+        _emit_structural_diagnostics(error.diagnostics, status="FAIL", output=output)
+        return 1
+    except Exception as error:
+        name = type(error).__name__
+        safe_name = name if name.isidentifier() and len(name) <= 100 else "Exception"
+        output(f"[FAIL] STRUCTURED_OUTPUT_CHECK_FAILED: {safe_name}")
+        return 1
+
+    output("[PASS] Structured output validated with the production generation schema.")
+    _emit_structural_diagnostics(
+        getattr(model, "last_diagnostics", None), status="PASS", output=output
+    )
+    return 0
 
 
 def run_live_ai_dry_run(
@@ -160,6 +397,7 @@ def run_live_ai_dry_run(
     embedding_factory: Callable[..., Any] = OllamaEmbeddingGenerator,
     chat_factory: Callable[..., Any] = OllamaChatModel,
     rag_factory: Callable[..., Any] | None = None,
+    ollama_check_factory: Callable[..., Any] = check_ollama_models,
     artifact_writer_factory: Callable[..., RuntimeArtifactWriter] = RuntimeArtifactWriter,
     output: Callable[[str], None] = print,
 ) -> int:
@@ -171,7 +409,43 @@ def run_live_ai_dry_run(
     incident_number: int | None = None
     try:
         arguments = build_parser().parse_args(argv)
+        if arguments.check_structured_output:
+            if any(
+                (
+                    arguments.check_ollama,
+                    arguments.auth,
+                    arguments.incident_resource_name,
+                    arguments.incident_number,
+                    arguments.dry_run,
+                )
+            ):
+                raise ValueError
+            return run_structured_output_check(
+                environ=environ,
+                ollama_check_factory=ollama_check_factory,
+                chat_factory=chat_factory,
+                output=output,
+            )
+        if arguments.check_ollama:
+            if any(
+                (
+                    arguments.auth,
+                    arguments.incident_resource_name,
+                    arguments.incident_number,
+                    arguments.dry_run,
+                )
+            ):
+                raise ValueError
+            return run_ollama_check(
+                environ=environ,
+                ollama_check_factory=ollama_check_factory,
+                output=output,
+            )
         if not arguments.dry_run:
+            raise ValueError
+        if arguments.auth != "azure-cli":
+            raise ValueError
+        if arguments.incident_resource_name is None or arguments.incident_number is None:
             raise ValueError
         incident_name = UUID(arguments.incident_resource_name)
         if "/" in arguments.incident_resource_name:
@@ -273,9 +547,24 @@ def run_live_ai_dry_run(
     incident = sanitization.sanitized_incident
 
     try:
+        ollama_check = ollama_check_factory(
+            endpoint=config.ollama_endpoint,
+            chat_model=config.chat_model,
+            embedding_model=config.embedding_model,
+            timeout_seconds=config.ollama_timeout_seconds,
+            minimal_embedding=False,
+        )
+    except OllamaAdapterError as error:
+        return _fail(output, error.reason_code, writer=writer, started_at=started_at, incident_number=incident_number)
+    except Exception:
+        return _fail(output, "OLLAMA_UNAVAILABLE", writer=writer, started_at=started_at, incident_number=incident_number)
+
+    try:
         embedding = embedding_factory(
             endpoint=config.ollama_endpoint,
-            model=config.embedding_model,
+            model=ollama_check.embedding_model,
+            backend=ollama_check.backend,
+            timeout_seconds=config.ollama_timeout_seconds,
         )
         rag_service = (
             rag_factory(config=config, embedding_generator=embedding)
@@ -287,7 +576,9 @@ def run_live_ai_dry_run(
         )
         chat_model = chat_factory(
             endpoint=config.ollama_endpoint,
-            model=config.chat_model,
+            model=ollama_check.chat_model,
+            backend=ollama_check.backend,
+            timeout_seconds=config.ollama_timeout_seconds,
         )
         system_prompt = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
         result = TriageOrchestrator(
@@ -300,7 +591,37 @@ def run_live_ai_dry_run(
 
     if result.outcome != "ready" or result.sanitized_analysis is None or result.rendered_comment is None:
         reason = result.validation_result.reason_codes[0] if result.validation_result.reason_codes else "ANALYSIS_REJECTED"
-        return _fail(output, _failure_code(reason), writer=writer, started_at=started_at, incident_number=incident_number)
+        diagnostics = (
+            result.model_diagnostics.model_dump(mode="json")
+            if result.model_diagnostics is not None
+            else None
+        )
+        report_created = False
+        failed_control_count: int | None = None
+        if result.validation_report is not None:
+            failed_control_count = result.validation_report.failed_control_count
+            try:
+                _write_validation_report(writer, result.validation_report)
+                report_created = True
+            except ArtifactSecurityError:
+                return _fail(
+                    output,
+                    "ARTIFACT_REDACTION_FAILED",
+                    writer=writer,
+                    started_at=started_at,
+                    incident_number=incident_number,
+                )
+            _emit_failed_controls(result.validation_report, output)
+        return _fail(
+            output,
+            _failure_code(reason),
+            writer=writer,
+            started_at=started_at,
+            incident_number=incident_number,
+            model_diagnostics=diagnostics,
+            failed_control_count=failed_control_count,
+            validation_report_created=report_created,
+        )
 
     retrieval_manifest = {
         "documents": [
@@ -330,6 +651,7 @@ def run_live_ai_dry_run(
         "comment_count": authorized.comment_count,
         "chat_model": config.chat_model,
         "embedding_model": config.embedding_model,
+        "configured_timeout_seconds": config.ollama_timeout_seconds,
         "knowledge_hash": _sha256_bytes(json.dumps(retrieval_manifest, sort_keys=True).encode("utf-8")),
         "schema_hash": _sha256_bytes(ANALYSIS_SCHEMA_PATH.read_bytes()),
         "validation_gates": result.validation_result.validation_gates,
@@ -338,8 +660,11 @@ def run_live_ai_dry_run(
         "result": "READY",
         "actions_executed_by_ai": "none",
         "sentinel_comment_published": False,
+        "failed_control_count": 0,
+        "validation_report_created": True,
     }
     artifacts = {
+        "analysis_validation.json": result.validation_report.model_dump(mode="json"),
         "sanitized_incident.json": incident.model_dump(mode="json"),
         "retrieval_manifest.json": retrieval_manifest,
         "validated_analysis.json": analysis_payload,
