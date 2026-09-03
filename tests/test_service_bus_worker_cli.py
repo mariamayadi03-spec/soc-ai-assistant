@@ -33,6 +33,10 @@ AUTOMATION_ENVIRONMENT_VARIABLES = (
     "SOC_AI_SERVICE_BUS_QUEUE",
     "SOC_AI_SUBSCRIPTION_ID",
     "SOC_AI_WORKER_RECEIPT_DIRECTORY",
+    "SOC_AI_WORKER_POLL_SECONDS",
+    "SOC_AI_WORKER_EMPTY_QUEUE_DELAY_SECONDS",
+    "SOC_AI_WORKER_RETRY_INITIAL_SECONDS",
+    "SOC_AI_WORKER_RETRY_MAX_SECONDS",
     "SOC_AI_WORKSPACE_ALIAS",
     "SOC_AI_WORKSPACE_NAME",
 )
@@ -110,6 +114,8 @@ def test_help_documents_every_public_option(capsys) -> None:
         "Process and validate without publishing a Sentinel comment.",
         "--once",
         "Receive at most one Service Bus message, then exit.",
+        "--continuous",
+        "Continuously poll and process one Service Bus message at a time.",
         "--check-config",
         "Validate configuration without receiving a message.",
         "--live-service-bus",
@@ -296,6 +302,16 @@ def test_publish_comment_requires_matching_environment_authorization(capsys) -> 
     )
 
 
+def test_continuous_publish_requires_matching_environment_authorization(capsys) -> None:
+    assert run_service_bus_worker.main(
+        ["--continuous", "--live-service-bus", "--publish-comment"],
+        environ=live_environment(),
+    ) == 2
+    assert capsys.readouterr().out.strip().endswith(
+        "[FAIL] SENTINEL_WRITEBACK_NOT_AUTHORIZED"
+    )
+
+
 def test_publish_comment_requires_live_service_bus_flag(capsys) -> None:
     values = live_environment() | {
         "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
@@ -478,6 +494,127 @@ def test_dry_run_mode_never_publishes_when_writeback_is_enabled(
     assert processed[0].writeback_attempted is False
     assert processed[0].sentinel_comment_published is False
     assert processed[0].actions_executed_by_ai == "none"
+
+
+def test_continuous_dry_run_preflights_once_and_reuses_dependencies(
+    tmp_path: Path, monkeypatch
+) -> None:
+    prepare_root(tmp_path, monkeypatch)
+    credentials = []
+    ollama_checks = []
+    build_calls = []
+    receive_calls = []
+    delays = []
+
+    class Credential:
+        def __init__(self):
+            self.closed = False
+            self.scope_calls = []
+
+        def get_token(self, *scopes):
+            self.scope_calls.append(scopes)
+            return object()
+
+        def close(self):
+            self.closed = True
+
+    def credential_factory(mode):
+        credential = Credential()
+        credentials.append((mode, credential))
+        return credential
+
+    def ollama_check(**kwargs):
+        ollama_checks.append(kwargs)
+        return object()
+
+    def build_processor(**kwargs):
+        build_calls.append(kwargs)
+        return object()
+
+    def receive(**kwargs):
+        receive_calls.append(kwargs)
+        return None
+
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "dry-run",
+        "SOC_AI_IDEMPOTENCY_DB_PATH": (
+            ".runtime/worker/automation/idempotency.sqlite3"
+        ),
+        "SOC_AI_WORKER_RECEIPT_DIRECTORY": ".runtime/worker/automation/receipts",
+        "SOC_AI_WORKER_POLL_SECONDS": "7",
+    }
+    monkeypatch.setattr(run_service_bus_worker, "_build_message_processor", build_processor)
+
+    arguments = run_service_bus_worker.parse_arguments(
+        ["--continuous", "--dry-run", "--live-service-bus"]
+    )
+    assert run_service_bus_worker.run_production_mode(
+        arguments,
+        values,
+        receive_cycle_factory=receive,
+        sleep=delays.append,
+        max_cycles=2,
+        credential_factory=credential_factory,
+        ollama_check_factory=ollama_check,
+    ) == 0
+
+    assert len(credentials) == 1
+    assert credentials[0][0] == "azure-cli"
+    assert credentials[0][1].closed is True
+    assert credentials[0][1].scope_calls == [
+        ("https://management.azure.com/.default",),
+        ("https://servicebus.azure.net/.default",),
+    ]
+    assert len(ollama_checks) == 1
+    assert ollama_checks[0]["minimal_embedding"] is True
+    assert len(build_calls) == 1
+    assert build_calls[0]["writeback_config"].mode == "dry-run"
+    assert len(receive_calls) == 2
+    assert receive_calls[0]["processor"] is receive_calls[1]["processor"]
+    assert receive_calls[0]["config"].max_wait_seconds == 7
+    assert delays == [5, 5]
+
+
+def test_continuous_publication_cli_composes_only_when_fully_authorized(
+    tmp_path: Path, monkeypatch
+) -> None:
+    prepare_root(tmp_path, monkeypatch)
+    modes = []
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "_preflight_azure_authentication",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "_preflight_ollama",
+        lambda *args, **kwargs: None,
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "_build_message_processor",
+        lambda **kwargs: modes.append(kwargs["writeback_config"].mode) or object(),
+    )
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "run_continuous_worker",
+        lambda *args, **kwargs: 0,
+    )
+    values = live_environment() | {
+        "SOC_AI_ENABLE_SENTINEL_WRITEBACK": "true",
+        "SOC_AI_SENTINEL_WRITEBACK_MODE": "publish",
+        "SOC_AI_IDEMPOTENCY_DB_PATH": (
+            ".runtime/worker/automation/idempotency.sqlite3"
+        ),
+        "SOC_AI_WORKER_RECEIPT_DIRECTORY": ".runtime/worker/automation/receipts",
+    }
+
+    assert run_service_bus_worker.main(
+        ["--continuous", "--live-service-bus", "--publish-comment"],
+        environ=values,
+    ) == 0
+    assert modes == ["publish"]
 
 
 def test_live_dryrun_default_and_future_production_idempotency_paths_are_separate() -> None:

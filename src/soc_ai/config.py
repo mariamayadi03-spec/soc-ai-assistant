@@ -15,7 +15,7 @@ from typing import Literal
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 
 ENVIRONMENT_FIELDS = (
@@ -115,6 +115,17 @@ class WorkerConfig(BaseModel):
     idempotency_db_path: Path = Field(repr=False)
     receipt_directory: Path = Field(repr=False)
     max_processing_attempts: int = Field(ge=1, le=10)
+
+
+class WorkerOperationalConfig(BaseModel):
+    """Bounded timing policy for the continuous worker loop."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    poll_seconds: int = Field(ge=1, le=300)
+    empty_queue_delay_seconds: int = Field(ge=1, le=300)
+    retry_initial_seconds: int = Field(ge=1, le=300)
+    retry_max_seconds: int = Field(ge=1, le=600)
 
 
 class ServiceBusConfig(BaseModel):
@@ -508,6 +519,50 @@ def load_service_bus_config(
             minimum=1024,
             maximum=262144,
         ),
+    )
+
+
+def load_worker_operational_config(
+    environ: Mapping[str, str] | None = None,
+) -> WorkerOperationalConfig:
+    """Load bounded continuous-loop settings without side effects."""
+
+    source = os.environ if environ is None else environ
+    retry_initial = _read_bounded_integer(
+        source,
+        "SOC_AI_WORKER_RETRY_INITIAL_SECONDS",
+        "2",
+        minimum=1,
+        maximum=300,
+    )
+    retry_max = _read_bounded_integer(
+        source,
+        "SOC_AI_WORKER_RETRY_MAX_SECONDS",
+        "30",
+        minimum=1,
+        maximum=600,
+    )
+    if retry_initial > retry_max:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_WORKER_RETRY_MAX_SECONDS"
+        )
+    return WorkerOperationalConfig(
+        poll_seconds=_read_bounded_integer(
+            source,
+            "SOC_AI_WORKER_POLL_SECONDS",
+            "20",
+            minimum=1,
+            maximum=300,
+        ),
+        empty_queue_delay_seconds=_read_bounded_integer(
+            source,
+            "SOC_AI_WORKER_EMPTY_QUEUE_DELAY_SECONDS",
+            "5",
+            minimum=1,
+            maximum=300,
+        ),
+        retry_initial_seconds=retry_initial,
+        retry_max_seconds=retry_max,
     )
 
 

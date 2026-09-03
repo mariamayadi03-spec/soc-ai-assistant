@@ -6,7 +6,8 @@ import argparse
 import hashlib
 import os
 import sys
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -15,19 +16,23 @@ from soc_ai.config import (
     SentinelWritebackConfig,
     ServiceBusConfig,
     WorkerConfig,
+    WorkerOperationalConfig,
     load_live_ai_dry_run_config,
     load_sentinel_writeback_config,
     load_service_bus_config,
     load_worker_config,
+    load_worker_operational_config,
 )
 from soc_ai.message_processor import (
     IdempotencyStore,
+    ProcessingState,
     ProcessorDependencies,
     TriageExecutionResult,
     WorkerReceiptWriter,
     process_dispatch_message,
 )
 from soc_ai.live_triage_runner import LiveTriageRunner
+from soc_ai.ollama_adapter import OllamaAdapterError, check_ollama_models
 from soc_ai.service_bus_adapter import (
     ServiceBusAdapterError,
     ServiceBusSDK,
@@ -38,6 +43,8 @@ from soc_ai.service_bus_adapter import (
 
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
+SENTINEL_TOKEN_SCOPE = "https://management.azure.com/.default"
+SERVICE_BUS_TOKEN_SCOPE = "https://servicebus.azure.net/.default"
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -53,6 +60,11 @@ def _parser() -> argparse.ArgumentParser:
         "--once",
         action="store_true",
         help="Receive at most one Service Bus message, then exit.",
+    )
+    parser.add_argument(
+        "--continuous",
+        action="store_true",
+        help="Continuously poll and process one Service Bus message at a time.",
     )
     parser.add_argument(
         "--check-config",
@@ -209,6 +221,7 @@ def _build_message_processor(
     source: Mapping[str, str],
     worker_config: WorkerConfig,
     writeback_config: SentinelWritebackConfig,
+    live_config=None,
 ):
     """Construct processor dependencies; exceptions remain visible to unit tests."""
 
@@ -216,9 +229,13 @@ def _build_message_processor(
         worker_config.idempotency_db_path,
         max_attempts=worker_config.max_processing_attempts,
     )
-    live_config = load_live_ai_dry_run_config(source, repository_root=ROOT_DIR)
+    selected_live_config = (
+        load_live_ai_dry_run_config(source, repository_root=ROOT_DIR)
+        if live_config is None
+        else live_config
+    )
     triage_runner = LiveTriageRunner(
-        config=live_config,
+        config=selected_live_config,
         system_prompt_path=ROOT_DIR / "prompts" / "soc_system_prompt.txt",
         writeback_config=writeback_config,
     )
@@ -244,12 +261,23 @@ def parse_arguments(argv: list[str] | None = None) -> argparse.Namespace:
 
 
 def validate_common_arguments(arguments: argparse.Namespace) -> None:
+    if arguments.once and arguments.continuous:
+        raise WorkerCommandError("INCOMPATIBLE_EXECUTION_MODES")
     if arguments.check_config:
-        if arguments.test_mode or arguments.live_service_bus or arguments.publish_comment:
+        if (
+            arguments.test_mode
+            or arguments.continuous
+            or arguments.live_service_bus
+            or arguments.publish_comment
+        ):
             raise WorkerCommandError("INCOMPATIBLE_EXECUTION_MODES")
         return
     if arguments.test_mode:
-        if arguments.live_service_bus or arguments.publish_comment:
+        if (
+            arguments.continuous
+            or arguments.live_service_bus
+            or arguments.publish_comment
+        ):
             raise WorkerCommandError("INCOMPATIBLE_EXECUTION_MODES")
         if not arguments.dry_run:
             raise WorkerCommandError("DRY_RUN_REQUIRED")
@@ -277,6 +305,142 @@ def _print_store_diagnostics(
     )
     print(f"[INFO] IDEMPOTENCY_DATABASE_FINGERPRINT={_path_fingerprint(database_path)}")
     print(f"[INFO] WORKER_RECEIPT_DIRECTORY_SOURCE={receipt_source}")
+
+
+def _retry_delay_bucket(seconds: int) -> str:
+    if seconds <= 2:
+        return "1-2-seconds"
+    if seconds <= 5:
+        return "3-5-seconds"
+    if seconds <= 15:
+        return "6-15-seconds"
+    if seconds <= 30:
+        return "16-30-seconds"
+    if seconds <= 60:
+        return "31-60-seconds"
+    return "over-60-seconds"
+
+
+_TERMINAL_TRANSPORT_FAILURES = frozenset(
+    {
+        "SERVICE_BUS_AUTHENTICATION_FAILED",
+        "SERVICE_BUS_AUTHORIZATION_FAILED",
+        "SERVICE_BUS_SDK_UNAVAILABLE",
+    }
+)
+
+
+def run_continuous_worker(
+    receive_cycle: Callable[[], Any],
+    *,
+    operational_config: WorkerOperationalConfig,
+    sleep: Callable[[float], None] = time.sleep,
+    output: Callable[[str], None] = print,
+    max_cycles: int | None = None,
+) -> int:
+    """Run bounded-at-test-time polling while retaining one processor and ledger."""
+
+    cycle = 0
+    retry_delay = operational_config.retry_initial_seconds
+    try:
+        while max_cycles is None or cycle < max_cycles:
+            cycle += 1
+            output(f"[INFO] POLLING_CYCLE={cycle}")
+            try:
+                receipt = receive_cycle()
+            except ServiceBusAdapterError as error:
+                output(f"[FAIL] {error.reason_code}")
+                if error.reason_code in _TERMINAL_TRANSPORT_FAILURES:
+                    return 1
+                output(f"[INFO] RETRY_DELAY_BUCKET={_retry_delay_bucket(retry_delay)}")
+                sleep(retry_delay)
+                retry_delay = min(
+                    retry_delay * 2,
+                    operational_config.retry_max_seconds,
+                )
+                continue
+
+            if receipt is None:
+                output("[READY] NO_MESSAGE_AVAILABLE")
+                retry_delay = operational_config.retry_initial_seconds
+                sleep(operational_config.empty_queue_delay_seconds)
+                continue
+
+            output(f"[INFO] PROCESSING_REASON_CODE={receipt.processor_reason_code}")
+            output(
+                "[INFO] SETTLEMENT_SUCCEEDED="
+                f"{str(receipt.settlement_succeeded).lower()}"
+            )
+            settlement_failure = getattr(
+                receipt, "settlement_failure_reason_code", None
+            )
+            if settlement_failure in _TERMINAL_TRANSPORT_FAILURES:
+                output(f"[FAIL] {settlement_failure}")
+                return 1
+            retryable_result = (
+                receipt.processor_state is ProcessingState.FAILED_RETRYABLE
+                or not receipt.settlement_succeeded
+            )
+            if retryable_result:
+                output(f"[INFO] RETRY_DELAY_BUCKET={_retry_delay_bucket(retry_delay)}")
+                sleep(retry_delay)
+                retry_delay = min(
+                    retry_delay * 2,
+                    operational_config.retry_max_seconds,
+                )
+            else:
+                retry_delay = operational_config.retry_initial_seconds
+        return 0
+    except KeyboardInterrupt:
+        output("[PASS] SERVICE_BUS_WORKER_STOPPED")
+        return 0
+
+
+def _preflight_azure_authentication(
+    auth_mode: str,
+    *,
+    credential_factory: Callable[[str], Any] = create_service_bus_credential,
+    output: Callable[[str], None] = print,
+) -> None:
+    credential = None
+    try:
+        try:
+            credential = credential_factory(auth_mode)
+            credential.get_token(SENTINEL_TOKEN_SCOPE)
+        except Exception:
+            raise WorkerCommandError(
+                "SENTINEL_AUTHENTICATION_FAILED", exit_code=1
+            ) from None
+        output("[PASS] SENTINEL_AUTHENTICATION_VALID")
+
+        try:
+            credential.get_token(SERVICE_BUS_TOKEN_SCOPE)
+        except Exception:
+            raise WorkerCommandError(
+                "SERVICE_BUS_AUTHENTICATION_FAILED", exit_code=1
+            ) from None
+        output("[PASS] SERVICE_BUS_AUTHENTICATION_VALID")
+    finally:
+        if credential is not None and hasattr(credential, "close"):
+            try:
+                credential.close()
+            except Exception:
+                pass
+
+
+def _preflight_ollama(live_config, *, check_factory=check_ollama_models) -> None:
+    try:
+        check_factory(
+            endpoint=live_config.ollama_endpoint,
+            chat_model=live_config.chat_model,
+            embedding_model=live_config.embedding_model,
+            timeout_seconds=live_config.ollama_timeout_seconds,
+            minimal_embedding=True,
+        )
+    except OllamaAdapterError as error:
+        raise WorkerCommandError(error.reason_code, exit_code=1) from None
+    except Exception:
+        raise WorkerCommandError("OLLAMA_UNAVAILABLE", exit_code=1) from None
 
 
 def run_offline_test_mode(arguments: argparse.Namespace) -> int:
@@ -316,8 +480,17 @@ def run_offline_test_mode(arguments: argparse.Namespace) -> int:
 
 
 def run_production_mode(
-    arguments: argparse.Namespace, source: Mapping[str, str]
+    arguments: argparse.Namespace,
+    source: Mapping[str, str],
+    *,
+    receive_cycle_factory: Callable[..., Any] | None = None,
+    sleep: Callable[[float], None] = time.sleep,
+    max_cycles: int | None = None,
+    credential_factory: Callable[[str], Any] | None = None,
+    ollama_check_factory: Callable[..., Any] | None = None,
 ) -> int:
+    if arguments.continuous:
+        print("[INFO] SERVICE_BUS_WORKER_STARTUP")
     try:
         service_bus_config = load_service_bus_config(source)
     except ConfigurationError:
@@ -326,6 +499,10 @@ def run_production_mode(
         writeback_config = load_sentinel_writeback_config(source)
     except ConfigurationError:
         raise WorkerCommandError("SENTINEL_WRITEBACK_CONFIGURATION_INVALID") from None
+    try:
+        operational_config = load_worker_operational_config(source)
+    except ConfigurationError:
+        raise WorkerCommandError("WORKER_OPERATIONAL_CONFIGURATION_INVALID") from None
     if arguments.check_config:
         print(f"[INFO] SENTINEL_WRITEBACK_MODE={writeback_config.mode}")
         print(
@@ -338,7 +515,7 @@ def run_production_mode(
         return 0
     if not arguments.live_service_bus:
         raise WorkerCommandError("LIVE_SERVICE_BUS_DISABLED")
-    if not arguments.once:
+    if not arguments.once and not arguments.continuous:
         raise WorkerCommandError("ONCE_REQUIRED")
     if source.get("SOC_AI_ENABLE_LIVE_SERVICE_BUS", "").strip().casefold() != "true":
         raise WorkerCommandError("LIVE_SERVICE_BUS_NOT_AUTHORIZED")
@@ -360,20 +537,79 @@ def run_production_mode(
         database_source=idempotency_source,
         receipt_source=receipt_source,
     )
+    live_config = None
+    if arguments.continuous:
+        try:
+            live_config = load_live_ai_dry_run_config(
+                source, repository_root=ROOT_DIR
+            )
+        except ConfigurationError:
+            raise WorkerCommandError("LIVE_TRIAGE_CONFIGURATION_INVALID") from None
+        print("[PASS] WORKER_CONFIGURATION_VALID")
+        selected_credential_factory = (
+            create_service_bus_credential
+            if credential_factory is None
+            else credential_factory
+        )
+        _preflight_azure_authentication(
+            service_bus_config.auth_mode,
+            credential_factory=selected_credential_factory,
+        )
+        _preflight_ollama(
+            live_config,
+            check_factory=(
+                check_ollama_models
+                if ollama_check_factory is None
+                else ollama_check_factory
+            ),
+        )
+        print("[PASS] OLLAMA_DEPENDENCY_PREFLIGHT")
+
     processor = _build_message_processor(
         arguments=arguments,
         source=source,
         worker_config=worker_config,
         writeback_config=writeback_config,
+        live_config=live_config,
     )
-    received = receive_and_process_once(
-        config=service_bus_config,
-        processor=processor,
-        receipt_writer=TransportReceiptWriter(
-            ROOT_DIR / ".runtime" / "service-bus-worker" / "receipts"
-        ),
-        credential_factory=create_service_bus_credential,
+    transport_writer = TransportReceiptWriter(
+        ROOT_DIR / ".runtime" / "service-bus-worker" / "receipts"
     )
+    selected_receive = (
+        receive_and_process_once
+        if receive_cycle_factory is None
+        else receive_cycle_factory
+    )
+    selected_credential_factory = (
+        create_service_bus_credential
+        if credential_factory is None
+        else credential_factory
+    )
+    cycle_config = (
+        service_bus_config.model_copy(
+            update={"max_wait_seconds": operational_config.poll_seconds}
+        )
+        if arguments.continuous
+        else service_bus_config
+    )
+
+    def receive_cycle():
+        return selected_receive(
+            config=cycle_config,
+            processor=processor,
+            receipt_writer=transport_writer,
+            credential_factory=selected_credential_factory,
+        )
+
+    if arguments.continuous:
+        return run_continuous_worker(
+            receive_cycle,
+            operational_config=operational_config,
+            sleep=sleep,
+            max_cycles=max_cycles,
+        )
+
+    received = receive_cycle()
     if received is None:
         print("[READY] NO_MESSAGE_AVAILABLE")
     return 0

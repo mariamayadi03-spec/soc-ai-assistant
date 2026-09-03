@@ -314,6 +314,14 @@ Comment duplicate prevention uses a versioned publication key derived from the c
 
 `--check-config` is nonconnecting and reports only the write-back mode and enabled state, Service Bus authentication mode and queue name, and a configuration-valid status. It does not reveal subscription identifiers, credentials, tokens, endpoints, or connection strings. Operational commands and the complete authorization matrix are documented in `docs/SERVICE_BUS_WORKER.md`.
 
+#### Phase 4A implementation baseline
+
+The worker supports mutually exclusive `--once` and `--continuous` modes. Continuous startup validates configuration once, constructs one processor over a stable configured SQLite ledger, validates the management/Sentinel and Service Bus audiences through separate single-scope Azure CLI credential requests, and verifies the loopback Ollama endpoint and required chat/embedding models before the first receive. It then long polls one message at a time through the unchanged Peek-Lock and AutoLockRenewer settlement path.
+
+Empty polls continue after a bounded delay. Retryable transport, processor, or settlement outcomes use bounded exponential backoff; configuration and authentication failures stop the process. Ctrl+C exits gracefully after adapter cleanup. Continuous publication retains the three independent write-back authorizations, while `--continuous --dry-run --live-service-bus` remains nonpublishing. The PowerShell launcher derives the active subscription at runtime and stores persistent state beneath `.runtime/worker/automation/`; it contains no credential, token, or fixed subscription ID.
+
+The laboratory launcher initializes its known non-secret workspace, approved-rule, model, queue, and runtime settings before validating required variables. Missing configuration diagnostics contain environment-variable names only. `-CheckOnly -DryRun` performs Azure CLI authentication, configuration, and local Ollama/model preflight, then exits before Service Bus receive or Sentinel publication.
+
 ### Phase 3 - prepare Azure infrastructure as code
 
 - Define the Service Bus namespace/queue, duplicate detection, TTL, DLQ behavior, managed identities, and narrowly scoped role assignments.

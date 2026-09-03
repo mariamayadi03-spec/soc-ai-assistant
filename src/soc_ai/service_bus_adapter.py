@@ -353,8 +353,8 @@ def receive_and_process_once(
                 )
     except ServiceBusAdapterError:
         raise
-    except Exception:
-        raise ServiceBusAdapterError("SERVICE_BUS_RECEIVE_FAILED") from None
+    except Exception as error:
+        raise ServiceBusAdapterError(_classify_receive_exception(error)) from None
     finally:
         if credential is not None and hasattr(credential, "close"):
             try:
@@ -443,6 +443,27 @@ def _classify_settlement_exception(error: Exception) -> str:
     ):
         return "SERVICE_BUS_SETTLEMENT_TIMEOUT"
     return "SERVICE_BUS_SETTLEMENT_FAILED"
+
+
+def _classify_receive_exception(error: Exception) -> str:
+    class_names = {base.__name__ for base in type(error).__mro__}
+    if class_names.intersection(
+        {"ServiceBusAuthorizationError", "ClientAuthenticationError"}
+    ):
+        return "SERVICE_BUS_AUTHORIZATION_FAILED"
+    if class_names.intersection(
+        {
+            "ServiceBusConnectionError",
+            "ServiceRequestError",
+            "ServiceResponseError",
+        }
+    ):
+        return "SERVICE_BUS_CONNECTION_FAILED"
+    if isinstance(error, TimeoutError) or class_names.intersection(
+        {"OperationTimeoutError", "ServiceBusTimeoutError"}
+    ):
+        return "SERVICE_BUS_RECEIVE_TIMEOUT"
+    return "SERVICE_BUS_RECEIVE_FAILED"
 
 
 def _safe_exception_type(error: Exception) -> str:

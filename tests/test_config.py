@@ -8,6 +8,7 @@ from soc_ai.config import (
     load_ollama_config,
     load_sentinel_writeback_config,
     load_worker_config,
+    load_worker_operational_config,
 )
 
 
@@ -210,4 +211,65 @@ def test_worker_database_must_be_in_ignored_repository_storage(tmp_path: Path) -
         )
     assert str(captured.value) == (
         "Invalid configuration variable: SOC_AI_IDEMPOTENCY_DB_PATH"
+    )
+
+
+def test_continuous_worker_configuration_uses_bounded_defaults() -> None:
+    config = load_worker_operational_config({})
+    assert config.poll_seconds == 20
+    assert config.empty_queue_delay_seconds == 5
+    assert config.retry_initial_seconds == 2
+    assert config.retry_max_seconds == 30
+
+
+def test_continuous_worker_configuration_accepts_explicit_values() -> None:
+    config = load_worker_operational_config(
+        {
+            "SOC_AI_WORKER_POLL_SECONDS": "45",
+            "SOC_AI_WORKER_EMPTY_QUEUE_DELAY_SECONDS": "8",
+            "SOC_AI_WORKER_RETRY_INITIAL_SECONDS": "3",
+            "SOC_AI_WORKER_RETRY_MAX_SECONDS": "24",
+        }
+    )
+    assert config.model_dump() == {
+        "poll_seconds": 45,
+        "empty_queue_delay_seconds": 8,
+        "retry_initial_seconds": 3,
+        "retry_max_seconds": 24,
+    }
+
+
+@pytest.mark.parametrize(
+    ("variable_name", "value"),
+    [
+        ("SOC_AI_WORKER_POLL_SECONDS", "0"),
+        ("SOC_AI_WORKER_POLL_SECONDS", "301"),
+        ("SOC_AI_WORKER_EMPTY_QUEUE_DELAY_SECONDS", "0"),
+        ("SOC_AI_WORKER_EMPTY_QUEUE_DELAY_SECONDS", "301"),
+        ("SOC_AI_WORKER_RETRY_INITIAL_SECONDS", "0"),
+        ("SOC_AI_WORKER_RETRY_INITIAL_SECONDS", "301"),
+        ("SOC_AI_WORKER_RETRY_MAX_SECONDS", "0"),
+        ("SOC_AI_WORKER_RETRY_MAX_SECONDS", "601"),
+        ("SOC_AI_WORKER_POLL_SECONDS", "1.5"),
+        ("SOC_AI_WORKER_RETRY_MAX_SECONDS", "bad"),
+    ],
+)
+def test_invalid_continuous_worker_configuration_fails_closed(
+    variable_name: str, value: str
+) -> None:
+    with pytest.raises(ConfigurationError) as captured:
+        load_worker_operational_config({variable_name: value})
+    assert str(captured.value) == f"Invalid configuration variable: {variable_name}"
+
+
+def test_retry_initial_cannot_exceed_retry_maximum() -> None:
+    with pytest.raises(ConfigurationError) as captured:
+        load_worker_operational_config(
+            {
+                "SOC_AI_WORKER_RETRY_INITIAL_SECONDS": "31",
+                "SOC_AI_WORKER_RETRY_MAX_SECONDS": "30",
+            }
+        )
+    assert str(captured.value) == (
+        "Invalid configuration variable: SOC_AI_WORKER_RETRY_MAX_SECONDS"
     )
