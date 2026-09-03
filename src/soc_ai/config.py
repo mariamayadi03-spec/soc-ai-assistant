@@ -113,6 +113,7 @@ class WorkerConfig(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     idempotency_db_path: Path = Field(repr=False)
+    receipt_directory: Path = Field(repr=False)
     max_processing_attempts: int = Field(ge=1, le=10)
 
 
@@ -374,6 +375,17 @@ def load_worker_config(
             "Invalid configuration variable: SOC_AI_IDEMPOTENCY_DB_PATH"
         )
 
+    receipt_directory = _repository_path(
+        root,
+        _read_optional_value(
+            source,
+            "SOC_AI_WORKER_RECEIPT_DIRECTORY",
+            str(database_path.parent / "receipts"),
+        ),
+        "SOC_AI_WORKER_RECEIPT_DIRECTORY",
+        require_ignored=True,
+    )
+
     attempts_value = _read_optional_value(
         source, "SOC_AI_MAX_PROCESSING_ATTEMPTS", "3"
     )
@@ -388,6 +400,7 @@ def load_worker_config(
         )
     return WorkerConfig(
         idempotency_db_path=database_path,
+        receipt_directory=receipt_directory,
         max_processing_attempts=attempts,
     )
 

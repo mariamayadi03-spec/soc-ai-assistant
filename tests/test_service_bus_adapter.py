@@ -1,5 +1,5 @@
 import json
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import UUID
@@ -7,7 +7,15 @@ from uuid import UUID
 import pytest
 
 from soc_ai.config import ConfigurationError, ServiceBusConfig, load_service_bus_config
-from soc_ai.message_processor import ProcessingResult, ProcessingState
+from soc_ai.message_processor import (
+    IdempotencyStore,
+    ProcessingResult,
+    ProcessingState,
+    ProcessorDependencies,
+    TriageExecutionResult,
+    WorkerReceiptWriter,
+    process_dispatch_message,
+)
 from soc_ai.service_bus_adapter import (
     ServiceBusAdapterError,
     ServiceBusSDK,
@@ -297,6 +305,68 @@ def test_lock_renewal_is_registered_and_closed(tmp_path) -> None:
     assert renewer.closed is True
 
 
+def test_long_processing_settles_before_renewer_closes_while_lock_is_valid(
+    tmp_path,
+) -> None:
+    events = []
+
+    class OrderedReceiver(Receiver):
+        closed = False
+
+        def complete_message(self, message):
+            events.append("complete")
+            super().complete_message(message)
+
+    class OrderedRenewer:
+        def __init__(self, **kwargs):
+            events.append("renewer-created")
+
+        def register(self, receiver, message, **kwargs):
+            events.append("renewer-registered")
+
+        def close(self):
+            events.append("renewer-closed")
+
+    class OrderedWriter:
+        def write(self, receipt):
+            events.append("transport-receipt")
+            return tmp_path / "transport.json"
+
+    receiver = OrderedReceiver()
+    message = Message(delivery_count=0)
+    message.locked_until_utc = NOW + timedelta(minutes=5)
+
+    def long_processor(raw):
+        events.append("processor-start")
+        events.append("processor-finish")
+        return result()
+
+    receipt = process_received_message(
+        message=message,
+        receiver=receiver,
+        config=config(),
+        processor=long_processor,
+        auto_lock_renewer_type=OrderedRenewer,
+        receipt_writer=OrderedWriter(),
+        output=lambda line: None,
+        clock=lambda: NOW,
+    )
+    assert events == [
+        "renewer-created",
+        "renewer-registered",
+        "processor-start",
+        "processor-finish",
+        "complete",
+        "transport-receipt",
+        "renewer-closed",
+    ]
+    assert receipt.settlement_succeeded is True
+    assert receipt.lock_renewal_registered is True
+    assert receipt.receiver_open_during_settlement is True
+    assert receipt.lock_expired_before_settlement is False
+    assert receipt.settlement_attempt_count == 1
+
+
 def test_settlement_failure_is_recorded_without_false_completion(tmp_path) -> None:
     receiver = Receiver(fail_action="complete")
     output = []
@@ -304,8 +374,91 @@ def test_settlement_failure_is_recorded_without_false_completion(tmp_path) -> No
     assert receipt.processor_state is ProcessingState.SUCCEEDED
     assert receipt.settlement_action is SettlementAction.COMPLETE
     assert receipt.settlement_succeeded is False
+    assert receipt.settlement_failure_reason_code == "SERVICE_BUS_SETTLEMENT_FAILED"
+    assert receipt.settlement_exception_type == "RuntimeError"
+    assert receipt.lock_renewal_registered is True
+    assert receipt.receiver_open_during_settlement is True
+    assert receipt.settlement_attempt_count == 1
     assert output[-1] == "[FAIL] SERVICE_BUS_SETTLEMENT_FAILED"
     assert all("raw-sensitive-settlement-error" not in line for line in output)
+
+
+@pytest.mark.parametrize(
+    ("exception_name", "expected_code"),
+    [
+        ("MessageLockLostError", "MESSAGE_LOCK_LOST"),
+        ("ServiceBusAuthorizationError", "SERVICE_BUS_AUTHORIZATION_FAILED"),
+        ("ServiceBusConnectionError", "SERVICE_BUS_CONNECTION_FAILED"),
+        ("OperationTimeoutError", "SERVICE_BUS_SETTLEMENT_TIMEOUT"),
+    ],
+)
+def test_settlement_failures_are_safely_classified(
+    tmp_path, exception_name, expected_code
+) -> None:
+    error_type = type(exception_name, (RuntimeError,), {})
+
+    class FailingReceiver(Receiver):
+        def complete_message(self, message):
+            raise error_type("raw credential and queue details")
+
+    output = []
+    receipt = process(
+        tmp_path, lambda raw: result(), receiver=FailingReceiver(), output=output.append
+    )
+    assert receipt.settlement_succeeded is False
+    assert receipt.settlement_failure_reason_code == expected_code
+    assert receipt.settlement_exception_type == exception_name
+    if expected_code == "MESSAGE_LOCK_LOST":
+        assert receipt.lock_expired_before_settlement is True
+    serialized = receipt.model_dump_json()
+    assert "raw credential" not in serialized
+    assert all("raw credential" not in line for line in output)
+
+
+def test_failed_first_settlement_is_completed_as_duplicate_on_redelivery(
+    tmp_path,
+) -> None:
+    runner_calls = []
+
+    def triage(message):
+        runner_calls.append(message.incident_number)
+        return TriageExecutionResult(
+            ready=True,
+            all_security_gates_passed=True,
+            reason_code="PASSED",
+            analysis_hash="b" * 64,
+            comment_hash="c" * 64,
+        )
+
+    dependencies = ProcessorDependencies(
+        IdempotencyStore(tmp_path / "worker" / "idempotency.sqlite3"),
+        triage,
+        WorkerReceiptWriter(tmp_path / "worker" / "receipts"),
+        lambda: NOW,
+    )
+    body = (
+        Path(__file__).parent / "fixtures" / "synthetic_dispatch_message.json"
+    ).read_bytes()
+    first_receiver = Receiver(fail_action="complete")
+    first = process(
+        tmp_path / "first",
+        lambda raw: process_dispatch_message(raw, dependencies),
+        message=Message(body, delivery_count=0),
+        receiver=first_receiver,
+    )
+    second_receiver = Receiver()
+    second = process(
+        tmp_path / "second",
+        lambda raw: process_dispatch_message(raw, dependencies),
+        message=Message(body, delivery_count=1),
+        receiver=second_receiver,
+    )
+    assert first.processor_reason_code == "PASSED"
+    assert first.settlement_succeeded is False
+    assert second.processor_reason_code == "ALREADY_PROCESSED"
+    assert second.settlement_succeeded is True
+    assert second_receiver.actions[0][0] == "complete"
+    assert runner_calls == [42]
 
 
 def test_transport_receipt_contains_only_allowlisted_metadata(tmp_path) -> None:
@@ -388,3 +541,88 @@ def test_peek_lock_single_receive_and_all_resources_close(tmp_path) -> None:
     assert events["receiver"].closed is True
     assert events["client"].closed is True
     assert credential.closed is True
+
+
+@pytest.mark.parametrize(
+    ("processor_result", "settlement_event"),
+    [
+        (result(), "complete"),
+        (result(ProcessingState.FAILED_RETRYABLE, "OLLAMA_UNAVAILABLE"), "abandon"),
+        (result(ProcessingState.FAILED_TERMINAL, "SANITIZATION_REJECTED"), "dead-letter"),
+    ],
+)
+def test_full_resource_lifecycle_closes_only_after_settlement_and_receipt(
+    tmp_path, processor_result, settlement_event
+) -> None:
+    order = []
+
+    class Credential:
+        def close(self):
+            order.append("credential-close")
+
+    class OrderedRenewer:
+        def __init__(self, **kwargs):
+            pass
+
+        def register(self, receiver, message, **kwargs):
+            order.append("renewer-register")
+
+        def close(self):
+            order.append("renewer-close")
+
+    class OrderedReceiver(Receiver):
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            order.append("receiver-close")
+
+        def receive_messages(self, **kwargs):
+            return [Message()]
+
+        def complete_message(self, message):
+            order.append("complete")
+
+        def abandon_message(self, message):
+            order.append("abandon")
+
+        def dead_letter_message(self, message, **kwargs):
+            order.append("dead-letter")
+
+    class Client:
+        def __init__(self, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            order.append("client-close")
+
+        def get_queue_receiver(self, **kwargs):
+            return OrderedReceiver()
+
+    class Writer:
+        def write(self, receipt):
+            order.append("transport-receipt")
+            return tmp_path / "transport.json"
+
+    receipt = receive_and_process_once(
+        config=config(),
+        processor=lambda raw: (order.append("processor") or processor_result),
+        receipt_writer=Writer(),
+        sdk=ServiceBusSDK(Client, OrderedRenewer, "PEEK_LOCK"),
+        credential_factory=lambda mode: Credential(),
+        output=lambda line: None,
+    )
+    assert receipt is not None and receipt.settlement_succeeded is True
+    assert order == [
+        "renewer-register",
+        "processor",
+        settlement_event,
+        "transport-receipt",
+        "renewer-close",
+        "receiver-close",
+        "client-close",
+        "credential-close",
+    ]

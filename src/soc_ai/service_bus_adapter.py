@@ -48,6 +48,16 @@ class TransportReceipt(BaseModel):
     processor_reason_code: str = Field(pattern=r"^[A-Z][A-Z0-9_]{1,79}$")
     settlement_action: SettlementAction
     settlement_succeeded: bool
+    settlement_failure_reason_code: str | None = Field(
+        default=None, pattern=r"^[A-Z][A-Z0-9_]{1,79}$"
+    )
+    settlement_exception_type: str | None = Field(
+        default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{0,79}$"
+    )
+    lock_renewal_registered: bool
+    receiver_open_during_settlement: bool
+    lock_expired_before_settlement: bool
+    settlement_attempt_count: int = Field(ge=1, le=1)
     started_at_utc: AwareDatetime
     ended_at_utc: AwareDatetime
     actions_executed_by_ai: Literal["none"] = "none"
@@ -99,6 +109,16 @@ class ServiceBusSDK:
     client_type: type[Any]
     auto_lock_renewer_type: type[Any]
     peek_lock_mode: Any
+
+
+@dataclass(frozen=True)
+class SettlementResult:
+    succeeded: bool
+    failure_reason_code: str | None
+    exception_type: str | None
+    receiver_open: bool
+    lock_expired: bool
+    attempt_count: int = 1
 
 
 def load_service_bus_sdk() -> ServiceBusSDK:
@@ -190,7 +210,10 @@ def process_received_message(
     started_at = _safe_now(clock)
     started_clock = monotonic()
     delivery_count = _delivery_count(message)
+    output("[INFO] MESSAGE_RECEIVED")
+    output(f"[INFO] DELIVERY_COUNT={delivery_count}")
     renewer = None
+    lock_renewal_registered = False
     result: ProcessingResult | None = None
     try:
         renewer = auto_lock_renewer_type(
@@ -201,6 +224,7 @@ def process_received_message(
             message,
             max_lock_renewal_duration=config.lock_renewal_seconds,
         )
+        lock_renewal_registered = True
         body = read_bounded_utf8_body(
             message, max_message_bytes=config.max_message_bytes
         )
@@ -213,25 +237,21 @@ def process_received_message(
     except Exception:
         state = ProcessingState.FAILED_RETRYABLE
         reason_code = "PROCESSOR_INTERNAL_FAILURE"
-    finally:
-        if renewer is not None:
-            try:
-                renewer.close()
-            except Exception:
-                pass
-
     action = _select_settlement(state, reason_code, delivery_count, config)
-    settlement_succeeded = _settle(
+    settlement = _settle(
         receiver=receiver,
         message=message,
         action=action,
         reason_code=reason_code,
+        now=_safe_now(clock),
     )
     correlation_id = None
     incident_number = None
     if result is not None and result.reason_code != "DISPATCH_CONTRACT_INVALID":
         correlation_id = result.correlation_id
         incident_number = result.incident_number or None
+        if incident_number is not None:
+            output(f"[INFO] VALIDATED_INCIDENT_NUMBER={incident_number}")
     receipt = TransportReceipt(
         correlation_id=correlation_id,
         incident_number=incident_number,
@@ -239,19 +259,33 @@ def process_received_message(
         processor_state=state,
         processor_reason_code=reason_code,
         settlement_action=action,
-        settlement_succeeded=settlement_succeeded,
+        settlement_succeeded=settlement.succeeded,
+        settlement_failure_reason_code=settlement.failure_reason_code,
+        settlement_exception_type=settlement.exception_type,
+        lock_renewal_registered=lock_renewal_registered,
+        receiver_open_during_settlement=settlement.receiver_open,
+        lock_expired_before_settlement=settlement.lock_expired,
+        settlement_attempt_count=settlement.attempt_count,
         started_at_utc=started_at,
         ended_at_utc=_safe_now(clock),
     )
-    receipt_writer.write(receipt)
+    try:
+        receipt_writer.write(receipt)
+    finally:
+        if renewer is not None:
+            try:
+                renewer.close()
+            except Exception:
+                pass
     duration = _duration_bucket(monotonic() - started_clock)
-    status = "PASS" if settlement_succeeded else "FAIL"
+    status = "PASS" if settlement.succeeded else "FAIL"
     output(
         f"[{status}] SERVICE_BUS_DELIVERY - {state.value} - {reason_code} - "
-        f"{action.value} - duration={duration}"
+        f"{action.value} - settlement_succeeded={str(settlement.succeeded).lower()} - "
+        f"duration={duration}"
     )
-    if not settlement_succeeded:
-        output("[FAIL] SERVICE_BUS_SETTLEMENT_FAILED")
+    if not settlement.succeeded:
+        output(f"[FAIL] {settlement.failure_reason_code}")
     return receipt
 
 
@@ -333,8 +367,15 @@ def _select_settlement(
 
 
 def _settle(
-    *, receiver: Any, message: Any, action: SettlementAction, reason_code: str
-) -> bool:
+    *,
+    receiver: Any,
+    message: Any,
+    action: SettlementAction,
+    reason_code: str,
+    now: datetime,
+) -> SettlementResult:
+    receiver_open = _receiver_is_open(receiver)
+    lock_expired = _message_lock_expired(message, now)
     try:
         if action is SettlementAction.COMPLETE:
             receiver.complete_message(message)
@@ -346,9 +387,65 @@ def _settle(
                 reason=reason_code,
                 error_description="Message rejected by automated advisory triage policy.",
             )
-        return True
-    except Exception:
+        return SettlementResult(True, None, None, receiver_open, lock_expired)
+    except Exception as error:
+        failure_code = _classify_settlement_exception(error)
+        return SettlementResult(
+            False,
+            failure_code,
+            _safe_exception_type(error),
+            receiver_open,
+            lock_expired or failure_code == "MESSAGE_LOCK_LOST",
+        )
+
+
+def _classify_settlement_exception(error: Exception) -> str:
+    class_names = {base.__name__ for base in type(error).__mro__}
+    if "MessageLockLostError" in class_names:
+        return "MESSAGE_LOCK_LOST"
+    if class_names.intersection(
+        {"ServiceBusAuthorizationError", "ClientAuthenticationError"}
+    ):
+        return "SERVICE_BUS_AUTHORIZATION_FAILED"
+    if class_names.intersection(
+        {
+            "ServiceBusConnectionError",
+            "ServiceRequestError",
+            "ServiceResponseError",
+        }
+    ):
+        return "SERVICE_BUS_CONNECTION_FAILED"
+    if isinstance(error, TimeoutError) or class_names.intersection(
+        {"OperationTimeoutError", "ServiceBusTimeoutError"}
+    ):
+        return "SERVICE_BUS_SETTLEMENT_TIMEOUT"
+    return "SERVICE_BUS_SETTLEMENT_FAILED"
+
+
+def _safe_exception_type(error: Exception) -> str:
+    name = type(error).__name__
+    if name.isascii() and name and len(name) <= 80 and name[0].isalpha() and all(
+        character.isalnum() or character == "_" for character in name
+    ):
+        return name
+    return "Exception"
+
+
+def _receiver_is_open(receiver: Any) -> bool:
+    for attribute in ("closed", "_closed"):
+        value = getattr(receiver, attribute, None)
+        if isinstance(value, bool):
+            return not value
+    return True
+
+
+def _message_lock_expired(message: Any, now: datetime) -> bool:
+    locked_until = getattr(message, "locked_until_utc", None)
+    if not isinstance(locked_until, datetime):
         return False
+    if locked_until.tzinfo is None:
+        locked_until = locked_until.replace(tzinfo=timezone.utc)
+    return locked_until.astimezone(timezone.utc) <= now.astimezone(timezone.utc)
 
 
 def _delivery_count(message: Any) -> int:

@@ -32,6 +32,12 @@ from soc_ai.model_client import (
     OllamaChatModel,
     build_ollama_generation_schema,
 )
+from soc_ai.live_triage_runner import (
+    LiveTriageError,
+    analysis_failure_code,
+    authorization_failure_code,
+    execute_live_triage,
+)
 from soc_ai.models import DispatchMessage, calculate_idempotency_key
 from soc_ai.ollama_adapter import (
     OllamaAdapterError,
@@ -91,54 +97,11 @@ def _sha256_bytes(value: bytes) -> str:
 
 
 def _failure_code(reason_code: str) -> str:
-    if reason_code in {"EMBEDDING_CLIENT_UNAVAILABLE"}:
-        return "OLLAMA_UNAVAILABLE"
-    if reason_code == "OLLAMA_MODEL_MISSING":
-        return "OLLAMA_MODEL_MISSING"
-    if reason_code.startswith("EMBEDDING_"):
-        return "EMBEDDING_FAILED"
-    if reason_code.startswith(("RAG_", "KNOWLEDGE_")):
-        return "RAG_REJECTED"
-    if reason_code == "MODEL_CLIENT_UNAVAILABLE":
-        return "OLLAMA_UNAVAILABLE"
-    if reason_code in {"MODEL_SCHEMA_REJECTED", "MODEL_RESPONSE_INVALID"}:
-        return "MODEL_OUTPUT_INVALID"
-    if reason_code in {
-        "MODEL_JSON_MISSING",
-        "MODEL_JSON_INVALID",
-        "MODEL_OUTPUT_TRUNCATED",
-        "MODEL_SCHEMA_MISMATCH",
-        "MODEL_REPAIR_FAILED",
-    }:
-        return reason_code
-    if reason_code == "MODEL_INVOCATION_FAILED":
-        return "MODEL_INVOCATION_FAILED"
-    if reason_code in {"MODEL_TIMEOUT", "MODEL_INVOCATION_TIMEOUT"}:
-        return "MODEL_INVOCATION_TIMEOUT"
-    if reason_code in {
-        "MODEL_REQUEST_SCHEMA_REJECTED",
-        "MODEL_CONTEXT_LIMIT_EXCEEDED",
-        "MODEL_NOT_AVAILABLE",
-    }:
-        return reason_code
-    return "ANALYSIS_VALIDATION_FAILED"
+    return analysis_failure_code(reason_code)
 
 
 def _authorization_failure_code(reason_code: str) -> str:
-    if reason_code in {
-        "INCIDENT_RESOURCE_NAME_MISMATCH",
-        "INCIDENT_NUMBER_MISMATCH",
-        "DISPATCH_INVALID",
-    }:
-        return "INCIDENT_BINDING_FAILED"
-    if reason_code in {
-        "RELATED_ANALYTIC_RULE_IDS_MISSING",
-        "RELATED_ANALYTIC_RULE_IDS_EMPTY",
-        "RELATED_ANALYTIC_RULE_ID_INVALID",
-        "APPROVED_RULE_NOT_PRESENT",
-    }:
-        return "ANALYTIC_RULE_NOT_AUTHORIZED"
-    return "INCIDENT_BINDING_FAILED"
+    return authorization_failure_code(reason_code)
 
 
 def _safe_failure_receipt(
@@ -507,87 +470,31 @@ def run_live_ai_dry_run(
         idempotency_key=calculate_idempotency_key(config.workspace_alias, incident_name),
     )
     try:
-        credential = credential_factory(arguments.auth)
-        transport = transport_factory()
-        client = client_factory(
-            credential=credential,
-            transport=transport,
-            subscription_id=config.subscription_id,
-            resource_group=config.resource_group,
-            workspace_name=config.workspace_name,
-        )
-        authorized = retrieve_authorized_runtime_incident(
+        live_details = execute_live_triage(
             dispatch,
-            client,
-            config.approved_rule_id,
-            workspace_alias=config.workspace_alias,
+            config=config,
+            system_prompt_path=SYSTEM_PROMPT_PATH,
+            auth_mode=arguments.auth,
+            credential_factory=credential_factory,
+            transport_factory=transport_factory,
+            client_factory=client_factory,
+            embedding_factory=embedding_factory,
+            chat_factory=chat_factory,
+            rag_factory=rag_factory,
+            ollama_check_factory=ollama_check_factory,
         )
-    except (DevelopmentAuthenticationError, SentinelAuthenticationError):
-        return _fail(output, "AZURE_AUTHENTICATION_FAILED", writer=writer, started_at=started_at, incident_number=incident_number)
-    except SentinelAuthorizationError:
-        return _fail(output, "SENTINEL_ACCESS_DENIED", writer=writer, started_at=started_at, incident_number=incident_number)
-    except SentinelNotFoundError:
-        return _fail(output, "INCIDENT_NOT_FOUND", writer=writer, started_at=started_at, incident_number=incident_number)
-    except (DevelopmentTransportError, SentinelReadError):
-        return _fail(output, "INCIDENT_BINDING_FAILED", writer=writer, started_at=started_at, incident_number=incident_number)
-    except Exception:
-        return _fail(output, "INCIDENT_BINDING_FAILED", writer=writer, started_at=started_at, incident_number=incident_number)
-
-    if not authorized.authorization.authorized:
+    except LiveTriageError as error:
         return _fail(
             output,
-            _authorization_failure_code(authorized.authorization.reason_code),
+            error.reason_code,
             writer=writer,
             started_at=started_at,
             incident_number=incident_number,
         )
+    authorized = live_details.authorized_incident
     sanitization = authorized.sanitization_result
-    if sanitization is None or not sanitization.safe_to_process or sanitization.sanitized_incident is None:
-        return _fail(output, "SANITIZATION_REJECTED", writer=writer, started_at=started_at, incident_number=incident_number)
     incident = sanitization.sanitized_incident
-
-    try:
-        ollama_check = ollama_check_factory(
-            endpoint=config.ollama_endpoint,
-            chat_model=config.chat_model,
-            embedding_model=config.embedding_model,
-            timeout_seconds=config.ollama_timeout_seconds,
-            minimal_embedding=False,
-        )
-    except OllamaAdapterError as error:
-        return _fail(output, error.reason_code, writer=writer, started_at=started_at, incident_number=incident_number)
-    except Exception:
-        return _fail(output, "OLLAMA_UNAVAILABLE", writer=writer, started_at=started_at, incident_number=incident_number)
-
-    try:
-        embedding = embedding_factory(
-            endpoint=config.ollama_endpoint,
-            model=ollama_check.embedding_model,
-            backend=ollama_check.backend,
-            timeout_seconds=config.ollama_timeout_seconds,
-        )
-        rag_service = (
-            rag_factory(config=config, embedding_generator=embedding)
-            if rag_factory is not None
-            else RAGService(
-                loader=ApprovedMarkdownLoader(config.knowledge_base_directory),
-                embedding_generator=embedding,
-            )
-        )
-        chat_model = chat_factory(
-            endpoint=config.ollama_endpoint,
-            model=ollama_check.chat_model,
-            backend=ollama_check.backend,
-            timeout_seconds=config.ollama_timeout_seconds,
-        )
-        system_prompt = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
-        result = TriageOrchestrator(
-            rag_service=rag_service,
-            chat_model=chat_model,
-            system_prompt=system_prompt,
-        ).analyze(incident)
-    except Exception:
-        return _fail(output, "RAG_REJECTED", writer=writer, started_at=started_at, incident_number=incident_number)
+    result = live_details.triage_result
 
     if result.outcome != "ready" or result.sanitized_analysis is None or result.rendered_comment is None:
         reason = result.validation_result.reason_codes[0] if result.validation_result.reason_codes else "ANALYSIS_REJECTED"

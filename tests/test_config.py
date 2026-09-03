@@ -121,6 +121,9 @@ def test_worker_configuration_uses_safe_defaults(tmp_path: Path) -> None:
     assert config.idempotency_db_path == (
         tmp_path / ".runtime" / "worker" / "idempotency.sqlite3"
     ).resolve()
+    assert config.receipt_directory == (
+        tmp_path / ".runtime" / "worker" / "receipts"
+    ).resolve()
     assert config.max_processing_attempts == 3
     assert repr(config) == "WorkerConfig(max_processing_attempts=3)"
 
@@ -146,6 +149,7 @@ def test_worker_configuration_accepts_local_database_and_attempt_limit(
     config = load_worker_config(
         {
             "SOC_AI_IDEMPOTENCY_DB_PATH": ".runtime/test/worker.sqlite3",
+            "SOC_AI_WORKER_RECEIPT_DIRECTORY": ".runtime/test/receipts",
             "SOC_AI_MAX_PROCESSING_ATTEMPTS": "7",
         },
         repository_root=tmp_path,
@@ -153,6 +157,9 @@ def test_worker_configuration_accepts_local_database_and_attempt_limit(
     assert config.max_processing_attempts == 7
     assert config.idempotency_db_path == (
         tmp_path / ".runtime" / "test" / "worker.sqlite3"
+    ).resolve()
+    assert config.receipt_directory == (
+        tmp_path / ".runtime" / "test" / "receipts"
     ).resolve()
 
 

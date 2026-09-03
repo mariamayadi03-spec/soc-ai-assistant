@@ -1,10 +1,10 @@
 # Azure Service Bus Worker
 
-## Phase 2B boundary
+## Phase 2B and Phase 2D boundary
 
-Phase 2B adds a transport adapter around the existing queue-independent message processor. Live Service Bus connectivity remains disabled. The executable receive path uses explicit offline test mode with fake Service Bus, credential, lock-renewal, and triage dependencies.
+Phase 2B added the transport adapter around the existing queue-independent message processor. Phase 2D composes that adapter with the same authoritative Sentinel, sanitizer, RAG, Ollama, and deterministic validation pipeline used by the live AI dry-run. It does not duplicate or bypass that pipeline.
 
-The worker remains nonpublishing: `sentinel_comment_published` must be `false` and `actions_executed_by_ai` must be `none`. This phase does not create Azure resources, change PB-03, mutate incidents, or publish Sentinel comments.
+Real queue access remains fail-closed unless the operator supplies both the `--live-service-bus` command option and `SOC_AI_ENABLE_LIVE_SERVICE_BUS=true`. The only permitted live form is `--dry-run --once --live-service-bus`; it processes at most one message. The worker remains nonpublishing: a successful result must be `READY`, every security gate must pass, `sentinel_comment_published` must be `false`, and `actions_executed_by_ai` must be `none`. This phase does not create Azure resources, change PB-03, mutate incidents, or publish Sentinel comments.
 
 ## Peek-Lock processing
 
@@ -19,6 +19,8 @@ Peek-Lock receive (one message; prefetch 0)
 ```
 
 The SDK receiver is configured for `PEEK_LOCK`, `max_message_count=1`, and `prefetch_count=0`. Message size is enforced while collecting SDK body chunks, before UTF-8 decoding and JSON parsing. `AutoLockRenewer` is registered before local processing and is closed in a `finally` block. The receiver, client, and credential are also closed after the attempt.
+
+The settlement lifecycle is ordered deliberately: register the message and the same receiver with `AutoLockRenewer`, process the message, persist the processor receipt, persist the idempotency terminal state, settle through that still-open receiver, persist the transport receipt, close the renewer, then close the receiver, client, and credential. Settlement diagnostics contain only stable failure codes, exception class names, lock/receiver booleans, and the attempt count; raw SDK exception messages are excluded.
 
 ## Settlement matrix
 
@@ -42,6 +44,10 @@ The adapter does not reimplement dispatch validation or idempotency. It passes b
 
 A redelivered key already marked `SUCCEEDED` returns `ALREADY_PROCESSED` and is completed without running triage again. An in-progress key is abandoned. Retryable processor failures remain eligible for redelivery within both the processor attempt bound and transport delivery bound.
 
+Live preview processing uses the separate database `.runtime/worker/live-dryrun/idempotency.sqlite3` by default. A future comment-publishing worker must use a distinct production idempotency database. This separation ensures that a successful nonpublishing preview cannot suppress a later, separately authorized publishing effect for the same incident.
+
+An explicitly supplied `SOC_AI_IDEMPOTENCY_DB_PATH` takes precedence over the live dry-run default and the compatibility setting `SOC_AI_LIVE_DRYRUN_IDEMPOTENCY_DB_PATH`. Configuration is resolved inside the worker entry point immediately before dependency construction; it is not cached at module import. Startup output reports only whether the selected database came from the environment, whether it existed before `IdempotencyStore` initialization, and a 12-character SHA-256 fingerprint of its normalized path. The path itself is never printed.
+
 ## Configuration
 
 ```text
@@ -52,15 +58,22 @@ SOC_AI_SERVICE_BUS_MAX_WAIT_SECONDS=20
 SOC_AI_SERVICE_BUS_MAX_DELIVERY_ATTEMPTS=3
 SOC_AI_SERVICE_BUS_LOCK_RENEWAL_SECONDS=300
 SOC_AI_SERVICE_BUS_MAX_MESSAGE_BYTES=65536
+SOC_AI_ENABLE_LIVE_SERVICE_BUS=false
+SOC_AI_LIVE_DRYRUN_IDEMPOTENCY_DB_PATH=.runtime/worker/live-dryrun/idempotency.sqlite3
+SOC_AI_WORKER_RECEIPT_DIRECTORY=.runtime/worker/live-dryrun/receipts
 ```
 
 The namespace is a hostname, not a URL. Queue names and numeric bounds are validated before SDK construction. Configuration contains no connection string, SAS key, token, client secret, subscription ID, or tenant ID.
 
-Transport receipts are written atomically below `.runtime/service-bus-worker/receipts/`. They contain only validated routing metadata when available, delivery count, processor state/reason, settlement action/result, timestamps, and the nonpublication fields. They never contain the namespace, message body, incident evidence, prompt, generated text, retrieved documents, credentials, tokens, or raw exceptions.
+Transport receipts are written atomically below `.runtime/service-bus-worker/receipts/`. They contain only validated routing metadata when available, delivery count, processor state/reason, settlement action/result, safe lock-lifecycle diagnostics, timestamps, and the nonpublication fields. They never contain the namespace, message body, incident evidence, prompt, generated text, retrieved documents, credentials, tokens, or raw exceptions.
+
+Live processor receipts are written to `.runtime/worker/live-dryrun/receipts/<correlation-id>/worker_receipt.json`. Each successful receipt records the incident number, processor state and reason, attempt number, analysis and comment hashes, `sentinel_comment_published=false`, and `actions_executed_by_ai=none`.
+
+Message idempotency and future Sentinel-comment duplicate prevention are separate controls. Only a `SUCCEEDED` row for the dispatch `idempotency_key` in the selected SQLite database produces `ALREADY_PROCESSED`. Existing Sentinel comments do not short-circuit the live analysis pipeline or produce that message-ledger reason code.
 
 ## Authentication and future RBAC
 
-For local development, `SOC_AI_SERVICE_BUS_AUTH=azure-cli` selects `AzureCliCredential`. Future approved deployment uses `managed-identity`, which selects `ManagedIdentityCredential`. Connection strings and SAS authentication are not supported.
+For local development, `SOC_AI_SERVICE_BUS_AUTH=azure-cli` selects `AzureCliCredential`. Phase 2D real dry-run execution requires this authentication mode. Future approved deployment uses `managed-identity`, which selects `ManagedIdentityCredential`. Connection strings and SAS authentication are not supported.
 
 Future least-privilege assignments are:
 
@@ -86,4 +99,12 @@ $env:SOC_AI_SERVICE_BUS_NAMESPACE="synthetic.servicebus.windows.net"
 & ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --dry-run --once --test-mode
 ```
 
-Without `--dry-run`, the CLI refuses execution. Without hidden `--test-mode`, live namespace connectivity is refused as `LIVE_SERVICE_BUS_DISABLED` during Phase 2B.
+The explicitly authorized one-message connectivity command is:
+
+```powershell
+$env:SOC_AI_ENABLE_LIVE_SERVICE_BUS="true"
+$env:SOC_AI_SERVICE_BUS_AUTH="azure-cli"
+& ".\.venv\Scripts\python.exe" src\run_service_bus_worker.py --dry-run --once --live-service-bus
+```
+
+All other required `SOC_AI_*` live dry-run settings must already be present in the environment. If the queue is empty, the command exits successfully with `[READY] NO_MESSAGE_AVAILABLE` and creates no processing receipt. Do not combine `--test-mode` with `--live-service-bus`. The command was documented but not executed during Phase 2D implementation.
