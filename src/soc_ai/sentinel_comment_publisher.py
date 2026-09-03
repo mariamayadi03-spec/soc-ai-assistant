@@ -115,6 +115,50 @@ def _normalized_hash(value: str) -> str:
     return hashlib.sha256(normalize_comment_content(value).encode("utf-8")).hexdigest()
 
 
+def derive_publication_key(
+    marker: str,
+    incident_resource_name: UUID | str,
+    dispatch_idempotency_key: str,
+) -> str:
+    """Derive the stable identity of one versioned advisory publication."""
+
+    incident_name = str(UUID(str(incident_resource_name)))
+    if not re.fullmatch(r"[0-9a-f]{64}", dispatch_idempotency_key):
+        raise ValueError("IDEMPOTENCY_KEY_INVALID")
+    identity = json.dumps(
+        {
+            "dispatch_idempotency_key": dispatch_idempotency_key,
+            "incident_resource_name": incident_name,
+            "marker": marker,
+        },
+        ensure_ascii=True,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
+
+
+def publication_identity_marker(marker: str, publication_key: str) -> str:
+    """Render a machine-readable marker without incident or model content."""
+
+    if not re.fullmatch(r"[0-9a-f]{64}", publication_key):
+        raise ValueError("PUBLICATION_KEY_INVALID")
+    return f"[SOC-AI-PUBLICATION: {marker}-{publication_key}]"
+
+
+def _is_legacy_v2_advisory(normalized_comment: str, marker: str) -> bool:
+    """Recognize the exact pre-publication-key V2 trace on the scoped incident."""
+
+    if marker.casefold() != "soc-ai-triage-v2":
+        return False
+    return bool(
+        re.search(
+            r"\[soc-ai-trace:\s*advisory-v2-[0-9a-f]{16}\]",
+            normalized_comment,
+        )
+    )
+
+
 def _comment_message(value: Any) -> str | None:
     if not isinstance(value, Mapping):
         return None
@@ -130,7 +174,7 @@ def _validated_publication_comment(
     authorized: AuthorizedIncidentResult,
     triage: TriageResult,
     marker: str,
-) -> tuple[str, str, str]:
+) -> tuple[str, str, str, str]:
     runtime = authorized.runtime_incident
     sanitization = authorized.sanitization_result
     validation = triage.validation_result
@@ -160,8 +204,13 @@ def _validated_publication_comment(
     rendered_hash = hashlib.sha256(triage.rendered_comment.encode("utf-8")).hexdigest()
     if rendered_hash != triage.comment_hash:
         raise ValueError("COMMENT_HASH_MISMATCH")
+    publication_key = derive_publication_key(
+        marker,
+        dispatch.incident_resource_name,
+        dispatch.idempotency_key,
+    )
     trace = (
-        f"{marker}\n"
+        f"{publication_identity_marker(marker, publication_key)}\n"
         f"Correlation ID: {dispatch.correlation_id}\n"
         f"Analysis SHA-256: {validation.analysis_hash}\n"
         f"Comment SHA-256: {triage.comment_hash}\n"
@@ -169,7 +218,12 @@ def _validated_publication_comment(
     publication_comment = triage.rendered_comment.rstrip() + "\n\n" + trace
     if len(publication_comment) > 20_000:
         raise ValueError("COMMENT_SIZE_REJECTED")
-    return publication_comment, validation.analysis_hash, triage.comment_hash
+    return (
+        publication_comment,
+        validation.analysis_hash,
+        triage.comment_hash,
+        publication_key,
+    )
 
 
 class SentinelCommentPublisher:
@@ -193,7 +247,7 @@ class SentinelCommentPublisher:
                 reason_code="WRITEBACK_DISABLED", writeback_mode="disabled"
             )
         try:
-            publication_comment, analysis_hash, comment_hash = (
+            publication_comment, analysis_hash, comment_hash, publication_key = (
                 _validated_publication_comment(
                     dispatch,
                     authorized,
@@ -219,39 +273,35 @@ class SentinelCommentPublisher:
             )
 
         incident_name = dispatch.incident_resource_name
-        comment_id = uuid5(
-            NAMESPACE_URL, f"{incident_name}:{self._config.comment_marker}:advisory-v2"
-        )
+        comment_id = uuid5(NAMESPACE_URL, f"sentinel-advisory:{publication_key}")
         try:
             comments_payload = self._client.list_incident_comments(incident_name)
             comments = comments_payload.get("value", [])
             if not isinstance(comments, list):
                 raise ValueError("COMMENTS_INVALID")
             expected_normalized_hash = _normalized_hash(publication_comment)
-            trace_signature = (
-                self._config.comment_marker.casefold(),
-                analysis_hash.casefold(),
-                comment_hash.casefold(),
+            expected_identity = normalize_comment_content(
+                publication_identity_marker(
+                    self._config.comment_marker,
+                    publication_key,
+                )
             )
             for item in comments:
                 existing = _comment_message(item)
                 if existing is None:
                     continue
                 normalized_existing = normalize_comment_content(existing)
-                equivalent = _normalized_hash(existing) == expected_normalized_hash
-                same_trace = all(value in normalized_existing for value in trace_signature)
-                if equivalent or same_trace:
+                same_publication = expected_identity in normalized_existing
+                legacy_v2 = _is_legacy_v2_advisory(
+                    normalized_existing,
+                    self._config.comment_marker,
+                )
+                if same_publication or legacy_v2:
                     return PublicationResult(
                         reason_code="COMMENT_ALREADY_EXISTS",
                         writeback_mode="publish",
                         comment_duplicate_detected=True,
                         comment_verification_passed=True,
-                    )
-                if self._config.comment_marker.casefold() in normalized_existing:
-                    return PublicationResult(
-                        reason_code="COMMENT_PUBLICATION_TERMINAL_FAILURE",
-                        writeback_mode="publish",
-                        comment_duplicate_detected=True,
                     )
         except SentinelReadError as error:
             return _publication_failure(error, attempted=False)

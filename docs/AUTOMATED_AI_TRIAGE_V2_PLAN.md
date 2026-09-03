@@ -310,6 +310,8 @@ The advisory-comment integration path and its CLI authorization contract are imp
 
 The ordered publication path is: validated dispatch message, authoritative incident authorization, sanitization, RAG, schema-constrained model generation, deterministic grounding and security validation, duplicate-comment check, comment publication, read-after-write verification, durable idempotency success, then Service Bus settlement. Comment publication is an integration action only. The worker remains prohibited from blocking IPs, disabling accounts, changing severity or status, or closing incidents, and `actions_executed_by_ai` remains `none`.
 
+Comment duplicate prevention uses a versioned publication key derived from the configured marker, canonical authorized incident resource name, and validated dispatch idempotency key. Correlation IDs, analysis hashes, and comment hashes are excluded from that identity, so model variation, redelivery, restart, or a replacement local ledger cannot create another V2 advisory. Hashes remain integrity evidence. The duplicate lookup occurs only after incident authorization, and an exact legacy `advisory-v2` trace on that scoped incident is treated as an existing V2 advisory without publishing a migration comment.
+
 `--check-config` is nonconnecting and reports only the write-back mode and enabled state, Service Bus authentication mode and queue name, and a configuration-valid status. It does not reveal subscription identifiers, credentials, tokens, endpoints, or connection strings. Operational commands and the complete authorization matrix are documented in `docs/SERVICE_BUS_WORKER.md`.
 
 ### Phase 3 - prepare Azure infrastructure as code

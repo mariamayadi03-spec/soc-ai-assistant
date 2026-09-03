@@ -1,7 +1,8 @@
 import copy
+import hashlib
 import json
 from pathlib import Path
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -10,7 +11,18 @@ from soc_ai.config import SentinelWritebackConfig
 from soc_ai.models import DispatchMessage
 from soc_ai.rag_service import RAGResult, RetrievedChunk
 from soc_ai.sentinel_adapter import retrieve_authorized_runtime_incident
-from soc_ai.sentinel_comment_publisher import SentinelCommentPublisher
+from soc_ai.message_processor import (
+    IdempotencyStore,
+    ProcessorDependencies,
+    TriageExecutionResult,
+    WorkerReceiptWriter,
+    process_dispatch_message,
+)
+from soc_ai.sentinel_comment_publisher import (
+    SentinelCommentPublisher,
+    derive_publication_key,
+    publication_identity_marker,
+)
 from soc_ai.sentinel_types import (
     AnalyticsRuleAuthorizationResult,
     SentinelAuthorizationError,
@@ -101,6 +113,7 @@ class CommentAPI:
     def __init__(self):
         self.comments = []
         self.by_id = {}
+        self.list_calls = 0
         self.put_calls = 0
         self.list_error = None
         self.put_error = None
@@ -108,6 +121,7 @@ class CommentAPI:
         self.verification_mismatch = False
 
     def list_incident_comments(self, incident_resource_name):
+        self.list_calls += 1
         if self.list_error:
             raise self.list_error
         return {"value": copy.deepcopy(self.comments)}
@@ -162,6 +176,12 @@ def test_successful_publication_has_trace_and_verifies() -> None:
     assert api.put_calls == 1
     message = api.comments[0]["properties"]["message"]
     assert "SOC-AI-TRIAGE-V2" in message
+    publication_key = derive_publication_key(
+        "SOC-AI-TRIAGE-V2",
+        dispatch.incident_resource_name,
+        dispatch.idempotency_key,
+    )
+    assert publication_identity_marker("SOC-AI-TRIAGE-V2", publication_key) in message
     assert f"Correlation ID: {dispatch.correlation_id}" in message
     assert f"Analysis SHA-256: {triage.validation_result.analysis_hash}" in message
     assert f"Comment SHA-256: {triage.comment_hash}" in message
@@ -175,6 +195,164 @@ def test_existing_equivalent_comment_is_successful_duplicate() -> None:
     assert duplicate.reason_code == "COMMENT_ALREADY_EXISTS"
     assert duplicate.comment_duplicate_detected is True
     assert duplicate.comment_verification_passed is True
+    assert api.put_calls == 1
+
+
+def test_same_dispatch_identity_with_different_ai_output_is_duplicate() -> None:
+    api = CommentAPI()
+    dispatch, authorized, triage = valid_context()
+    assert publish(api=api, context=(dispatch, authorized, triage)).reason_code == (
+        "COMMENT_PUBLISHED"
+    )
+    changed_text = triage.rendered_comment.replace(
+        "Summary:\n", "Summary:\nWording changed between model runs.\n"
+    )
+    changed_validation = triage.validation_result.model_copy(
+        update={"analysis_hash": "d" * 64}
+    )
+    changed_triage = triage.model_copy(
+        update={
+            "validation_result": changed_validation,
+            "rendered_comment": changed_text,
+            "comment_hash": hashlib.sha256(changed_text.encode("utf-8")).hexdigest(),
+        }
+    )
+
+    duplicate = publish(api=api, context=(dispatch, authorized, changed_triage))
+
+    assert duplicate.reason_code == "COMMENT_ALREADY_EXISTS"
+    assert duplicate.comment_duplicate_detected is True
+    assert changed_triage.validation_result.analysis_hash != (
+        triage.validation_result.analysis_hash
+    )
+    assert changed_triage.comment_hash != triage.comment_hash
+    assert api.put_calls == 1
+
+
+def test_same_dispatch_identity_with_new_correlation_id_is_duplicate() -> None:
+    api = CommentAPI()
+    dispatch, authorized, triage = valid_context()
+    assert publish(api=api, context=(dispatch, authorized, triage)).reason_code == (
+        "COMMENT_PUBLISHED"
+    )
+    redelivery = dispatch.model_copy(update={"correlation_id": uuid4()})
+
+    duplicate = publish(api=api, context=(redelivery, authorized, triage))
+
+    assert duplicate.reason_code == "COMMENT_ALREADY_EXISTS"
+    assert api.put_calls == 1
+
+
+def test_legacy_advisory_v2_marker_is_recognized_without_write() -> None:
+    api = CommentAPI()
+    api.comments.append(
+        {
+            "properties": {
+                "message": (
+                    "AI TRIAGE - ADVISORY\n"
+                    "[SOC-AI-TRACE: advisory-v2-0123456789abcdef]"
+                )
+            }
+        }
+    )
+
+    result = publish(api=api)
+
+    assert result.reason_code == "COMMENT_ALREADY_EXISTS"
+    assert result.comment_duplicate_detected is True
+    assert api.put_calls == 0
+
+
+def test_other_incident_publication_marker_does_not_suppress_write() -> None:
+    api = CommentAPI()
+    dispatch, authorized, triage = valid_context()
+    other_key = derive_publication_key(
+        "SOC-AI-TRIAGE-V2", uuid4(), dispatch.idempotency_key
+    )
+    api.comments.append(
+        {
+            "properties": {
+                "message": publication_identity_marker("SOC-AI-TRIAGE-V2", other_key)
+            }
+        }
+    )
+
+    result = publish(api=api, context=(dispatch, authorized, triage))
+
+    assert result.reason_code == "COMMENT_PUBLISHED"
+    assert api.put_calls == 1
+
+
+def test_other_marker_version_does_not_match_legacy_v2_comment() -> None:
+    api = CommentAPI()
+    api.comments.append(
+        {
+            "properties": {
+                "message": "[SOC-AI-TRACE: advisory-v2-0123456789abcdef]"
+            }
+        }
+    )
+    dispatch, authorized, triage = valid_context()
+    publisher = SentinelCommentPublisher(
+        config=SentinelWritebackConfig(
+            enabled=True,
+            mode="publish",
+            comment_marker="SOC-AI-TRIAGE-V3",
+        ),
+        client=api,
+    )
+
+    result = publisher.publish(
+        dispatch=dispatch,
+        authorized=authorized,
+        triage=triage,
+    )
+
+    assert result.reason_code == "COMMENT_PUBLISHED"
+    assert api.put_calls == 1
+
+
+def test_separate_message_ledgers_still_use_sentinel_publication_identity(
+    tmp_path: Path,
+) -> None:
+    api = CommentAPI()
+    raw = fixture("synthetic_dispatch_message.json")
+    raw["incident_number"] = 168
+    dispatch, authorized, triage = valid_context()
+
+    class PublishingRunner:
+        def __call__(self, message):
+            publication = SentinelCommentPublisher(
+                config=writeback_config("publish"), client=api
+            ).publish(dispatch=message, authorized=authorized, triage=triage)
+            return TriageExecutionResult(
+                ready=True,
+                all_security_gates_passed=True,
+                reason_code=publication.reason_code,
+                analysis_hash=triage.validation_result.analysis_hash,
+                comment_hash=triage.comment_hash,
+                writeback_mode="publish",
+                writeback_attempted=publication.writeback_attempted,
+                sentinel_comment_published=publication.sentinel_comment_published,
+                comment_duplicate_detected=publication.comment_duplicate_detected,
+                comment_verification_passed=publication.comment_verification_passed,
+                publication_reason_code=publication.reason_code,
+            )
+
+    results = []
+    for index in (1, 2):
+        dependencies = ProcessorDependencies(
+            idempotency_store=IdempotencyStore(tmp_path / f"ledger-{index}.sqlite3"),
+            triage_runner=PublishingRunner(),
+            receipt_writer=WorkerReceiptWriter(tmp_path / f"receipts-{index}"),
+        )
+        results.append(
+            process_dispatch_message(json.dumps(raw).encode("utf-8"), dependencies)
+        )
+
+    assert results[0].reason_code == "COMMENT_PUBLISHED"
+    assert results[1].reason_code == "COMMENT_ALREADY_EXISTS"
+    assert results[1].comment_duplicate_detected is True
     assert api.put_calls == 1
 
 
@@ -204,6 +382,7 @@ def test_invalid_target_rule_or_security_gate_never_publishes(failure) -> None:
     result = publish(api=api, context=(dispatch, authorized, triage))
     assert result.reason_code == "COMMENT_PUBLICATION_TERMINAL_FAILURE"
     assert result.sentinel_comment_published is False
+    assert api.list_calls == 0
     assert api.put_calls == 0
 
 

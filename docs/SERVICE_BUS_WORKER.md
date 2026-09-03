@@ -92,6 +92,10 @@ Live processor receipts are written to `.runtime/worker/live-dryrun/receipts/<co
 
 Message idempotency and future Sentinel-comment duplicate prevention are separate controls. Only a `SUCCEEDED` row for the dispatch `idempotency_key` in the selected SQLite database produces `ALREADY_PROCESSED`. Existing Sentinel comments do not short-circuit the live analysis pipeline or produce that message-ledger reason code.
 
+Sentinel publication idempotency is independent of the local ledger. After the incident and analytics-rule identity are authoritatively authorized, the publisher derives a stable SHA-256 publication key from the configured marker/version, canonical incident resource UUID, and validated dispatch `idempotency_key`. The resulting publication marker and deterministic comment resource name remain unchanged across redelivery, correlation-ID changes, model wording or hash changes, worker restarts, and replacement SQLite databases. Analysis and rendered-comment hashes remain integrity evidence only; they do not define the duplicate identity.
+
+For backward compatibility, the V2 publisher recognizes an exact legacy `[SOC-AI-TRACE: advisory-v2-<16 lowercase hex characters>]` marker returned by the authorized incident's comment-list endpoint. It reports `COMMENT_ALREADY_EXISTS` and performs no write, rather than adding a migration comment. This compatibility match applies only to the configured V2 marker; a future marker version can intentionally create a separately authorized analysis. A publication marker derived for a different incident does not match the current incident's publication key.
+
 ## Authentication and future RBAC
 
 For local development, `SOC_AI_SERVICE_BUS_AUTH=azure-cli` selects `AzureCliCredential`. Phase 2D real dry-run execution requires this authentication mode. Future approved deployment uses `managed-identity`, which selects `ManagedIdentityCredential`. Connection strings and SAS authentication are not supported.

@@ -6,7 +6,41 @@ import run_service_bus_worker
 from soc_ai.message_processor import ProcessingState, TriageExecutionResult
 
 
+AUTOMATION_ENVIRONMENT_VARIABLES = (
+    "SOC_AI_APPROVED_RULE_ID",
+    "SOC_AI_CHAT_MODEL",
+    "SOC_AI_EMBEDDING_MODEL",
+    "SOC_AI_ENABLE_LIVE_SERVICE_BUS",
+    "SOC_AI_ENABLE_SENTINEL_WRITEBACK",
+    "SOC_AI_IDEMPOTENCY_DB_PATH",
+    "SOC_AI_KNOWLEDGE_BASE",
+    "SOC_AI_LIVE_DRYRUN_IDEMPOTENCY_DB_PATH",
+    "SOC_AI_MAX_PROCESSING_ATTEMPTS",
+    "SOC_AI_OLLAMA_ENDPOINT",
+    "SOC_AI_OLLAMA_TIMEOUT_SECONDS",
+    "SOC_AI_OUTPUT_DIRECTORY",
+    "SOC_AI_QUEUE_NAME",
+    "SOC_AI_RESOURCE_GROUP",
+    "SOC_AI_RUNTIME_DIRECTORY",
+    "SOC_AI_SENTINEL_COMMENT_MARKER",
+    "SOC_AI_SENTINEL_WRITEBACK_MODE",
+    "SOC_AI_SERVICE_BUS_AUTH",
+    "SOC_AI_SERVICE_BUS_LOCK_RENEWAL_SECONDS",
+    "SOC_AI_SERVICE_BUS_MAX_DELIVERY_ATTEMPTS",
+    "SOC_AI_SERVICE_BUS_MAX_MESSAGE_BYTES",
+    "SOC_AI_SERVICE_BUS_MAX_WAIT_SECONDS",
+    "SOC_AI_SERVICE_BUS_NAMESPACE",
+    "SOC_AI_SERVICE_BUS_QUEUE",
+    "SOC_AI_SUBSCRIPTION_ID",
+    "SOC_AI_WORKER_RECEIPT_DIRECTORY",
+    "SOC_AI_WORKSPACE_ALIAS",
+    "SOC_AI_WORKSPACE_NAME",
+)
+
+
 def environment(monkeypatch) -> None:
+    for variable_name in AUTOMATION_ENVIRONMENT_VARIABLES:
+        monkeypatch.delenv(variable_name, raising=False)
     monkeypatch.setenv(
         "SOC_AI_SERVICE_BUS_NAMESPACE", "synthetic.servicebus.windows.net"
     )
@@ -37,6 +71,30 @@ def test_check_config_makes_no_sdk_or_network_call(monkeypatch, capsys) -> None:
     assert "synthetic.servicebus.windows.net" not in output
     assert "subscription" not in output.casefold()
     assert "token" not in output.casefold()
+
+
+def test_check_config_ignores_inherited_publish_environment(
+    monkeypatch, capsys
+) -> None:
+    monkeypatch.setenv("SOC_AI_ENABLE_SENTINEL_WRITEBACK", "true")
+    monkeypatch.setenv("SOC_AI_SENTINEL_WRITEBACK_MODE", "publish")
+    monkeypatch.setenv("SOC_AI_SENTINEL_COMMENT_MARKER", "INHERITED-V9")
+    monkeypatch.setenv("SOC_AI_ENABLE_LIVE_SERVICE_BUS", "true")
+    network_calls = []
+    monkeypatch.setattr(
+        run_service_bus_worker,
+        "receive_and_process_once",
+        lambda **kwargs: network_calls.append(kwargs),
+    )
+
+    environment(monkeypatch)
+    assert run_service_bus_worker.main(["--check-config"]) == 0
+
+    output = capsys.readouterr().out
+    assert "[INFO] SENTINEL_WRITEBACK_MODE=disabled" in output
+    assert "[INFO] SENTINEL_WRITEBACK_ENABLED=false" in output
+    assert "INHERITED-V9" not in output
+    assert network_calls == []
 
 
 def test_help_documents_every_public_option(capsys) -> None:
