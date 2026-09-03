@@ -1,0 +1,10 @@
+{
+  "schema_version": "2.0",
+  "event_type": "sentinel.incident.created",
+  "source_playbook": "PB-03-Enrich-Threat-Intelligence",
+  "incident_resource_name": "11111111-2222-4333-8444-555555555555",
+  "incident_number": 42,
+  "enqueued_at_utc": "2026-09-03T10:00:00Z",
+  "correlation_id": "99999999-8888-4777-8666-555555555555",
+  "idempotency_key": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+}

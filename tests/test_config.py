@@ -2,7 +2,12 @@ from pathlib import Path
 
 import pytest
 
-from soc_ai.config import ConfigurationError, load_config, load_ollama_config
+from soc_ai.config import (
+    ConfigurationError,
+    load_config,
+    load_ollama_config,
+    load_worker_config,
+)
 
 
 def synthetic_environment() -> dict[str, str]:
@@ -108,3 +113,56 @@ def test_invalid_ollama_timeout_is_rejected_safely(value: str) -> None:
     )
     if value.strip():
         assert value.strip() not in str(captured.value)
+
+
+def test_worker_configuration_uses_safe_defaults(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+    config = load_worker_config({}, repository_root=tmp_path)
+    assert config.idempotency_db_path == (
+        tmp_path / ".runtime" / "worker" / "idempotency.sqlite3"
+    ).resolve()
+    assert config.max_processing_attempts == 3
+    assert repr(config) == "WorkerConfig(max_processing_attempts=3)"
+
+
+@pytest.mark.parametrize("value", ["0", "11", "1.5", "bad", "", "   ", "-1"])
+def test_invalid_worker_attempt_limit_is_rejected_safely(
+    value: str, tmp_path: Path
+) -> None:
+    (tmp_path / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError) as captured:
+        load_worker_config(
+            {"SOC_AI_MAX_PROCESSING_ATTEMPTS": value}, repository_root=tmp_path
+        )
+    assert str(captured.value) == (
+        "Invalid configuration variable: SOC_AI_MAX_PROCESSING_ATTEMPTS"
+    )
+
+
+def test_worker_configuration_accepts_local_database_and_attempt_limit(
+    tmp_path: Path,
+) -> None:
+    (tmp_path / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+    config = load_worker_config(
+        {
+            "SOC_AI_IDEMPOTENCY_DB_PATH": ".runtime/test/worker.sqlite3",
+            "SOC_AI_MAX_PROCESSING_ATTEMPTS": "7",
+        },
+        repository_root=tmp_path,
+    )
+    assert config.max_processing_attempts == 7
+    assert config.idempotency_db_path == (
+        tmp_path / ".runtime" / "test" / "worker.sqlite3"
+    ).resolve()
+
+
+def test_worker_database_must_be_in_ignored_repository_storage(tmp_path: Path) -> None:
+    (tmp_path / ".gitignore").write_text(".runtime/\n", encoding="utf-8")
+    with pytest.raises(ConfigurationError) as captured:
+        load_worker_config(
+            {"SOC_AI_IDEMPOTENCY_DB_PATH": "tracked/worker.sqlite3"},
+            repository_root=tmp_path,
+        )
+    assert str(captured.value) == (
+        "Invalid configuration variable: SOC_AI_IDEMPOTENCY_DB_PATH"
+    )

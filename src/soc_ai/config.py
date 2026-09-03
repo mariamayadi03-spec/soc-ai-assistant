@@ -106,6 +106,15 @@ class OllamaConfig(BaseModel):
     ollama_timeout_seconds: int = Field(ge=30, le=600)
 
 
+class WorkerConfig(BaseModel):
+    """Local, non-secret settings for the transport-independent worker core."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    idempotency_db_path: Path = Field(repr=False)
+    max_processing_attempts: int = Field(ge=1, le=10)
+
+
 def _contains_control_characters(value: str) -> bool:
     return any(unicodedata.category(character) == "Cc" for character in value)
 
@@ -319,4 +328,50 @@ def load_live_ai_dry_run_config(
         ollama_timeout_seconds=ollama.ollama_timeout_seconds,
         knowledge_base_directory=knowledge,
         runtime_directory=runtime,
+    )
+
+
+def load_worker_config(
+    environ: Mapping[str, str] | None = None,
+    *,
+    repository_root: Path | None = None,
+) -> WorkerConfig:
+    """Load local worker state settings without reading a dotenv file."""
+
+    source = os.environ if environ is None else environ
+    root = (
+        Path(__file__).resolve().parents[2]
+        if repository_root is None
+        else repository_root
+    )
+    database_path = _repository_path(
+        root,
+        _read_optional_value(
+            source,
+            "SOC_AI_IDEMPOTENCY_DB_PATH",
+            ".runtime/worker/idempotency.sqlite3",
+        ),
+        "SOC_AI_IDEMPOTENCY_DB_PATH",
+        require_ignored=True,
+    )
+    if database_path.suffix.casefold() != ".sqlite3":
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_IDEMPOTENCY_DB_PATH"
+        )
+
+    attempts_value = _read_optional_value(
+        source, "SOC_AI_MAX_PROCESSING_ATTEMPTS", "3"
+    )
+    if not re.fullmatch(r"[0-9]+", attempts_value):
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_MAX_PROCESSING_ATTEMPTS"
+        )
+    attempts = int(attempts_value)
+    if not 1 <= attempts <= 10:
+        raise ConfigurationError(
+            "Invalid configuration variable: SOC_AI_MAX_PROCESSING_ATTEMPTS"
+        )
+    return WorkerConfig(
+        idempotency_db_path=database_path,
+        max_processing_attempts=attempts,
     )

@@ -284,6 +284,12 @@ Rollback must not delete existing Sentinel comments, incidents, queues, or DLQ m
 - Run the real local models only in marked integration/evaluation tests.
 - Exercise crash recovery at every boundary around validation and publication.
 
+#### Phase 2A implementation baseline
+
+The transport-independent processing core is implemented locally. It reuses the strict `DispatchMessage`, atomically claims its deterministic key in an ignored SQLite ledger, invokes an injected live-triage dependency, requires all security gates and the nonpublication invariant, writes a sanitized receipt, and only then records `SUCCEEDED`. Retryable and terminal states are explicit, retry attempts are bounded, and concurrent claims have one owner.
+
+Phase 2A intentionally adds no Service Bus SDK or message settlement. Its CLI is dry-run-only; the offline test mode is explicit, and the production dependency remains fail-closed until a later phase safely assembles authoritative Sentinel retrieval and the existing triage orchestrator. See `docs/LOCAL_QUEUE_WORKER.md`.
+
 ### Phase 3 - prepare Azure infrastructure as code
 
 - Define the Service Bus namespace/queue, duplicate detection, TTL, DLQ behavior, managed identities, and narrowly scoped role assignments.
