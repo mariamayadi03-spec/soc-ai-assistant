@@ -1,0 +1,23 @@
+{
+  "value": [
+    {
+      "id": "/subscriptions/aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee/resourceGroups/synthetic-rg/providers/Microsoft.OperationalInsights/workspaces/synthetic-law/providers/Microsoft.SecurityInsights/entities/ignored-alert-id",
+      "name": "ignored-alert-resource-name",
+      "properties": {
+        "alertDisplayName": "Synthetic network alert",
+        "severity": "High",
+        "tactics": ["CommandAndControl"],
+        "techniques": ["T1071"],
+        "startTimeUtc": "2026-09-02T09:55:00Z",
+        "endTimeUtc": "2026-09-02T10:00:00Z",
+        "timeGenerated": "2026-09-02T10:01:00Z",
+        "status": "New",
+        "productName": "Synthetic Defender",
+        "subscriptionId": "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee",
+        "workspaceId": "bbbbbbbb-cccc-4ddd-8eee-ffffffffffff",
+        "owner": "owner@example.invalid",
+        "extendedProperties": {"raw": "must be ignored"}
+      }
+    }
+  ]
+}

@@ -45,10 +45,7 @@ Safety & Grounding Validation
         +--> No autonomous actions
         |
         v
-AI Safety Evaluation
-        |
-        v
-Explicit Human Approval
+AI Safety Evaluation and Runtime Policy Gates
         |
         v
 Sentinel Advisory Comment
@@ -59,3 +56,22 @@ Write-back Verification
         +--> SHA-256 integrity
         +--> Duplicate prevention
         +--> Sentinel activity verification
+```
+
+## Automated worker
+
+The Phase 4A worker can long poll Azure Service Bus and process one validated Sentinel incident message at a time. Continuous publication remains explicitly gated, advisory-only, duplicate-protected, and incapable of blocking IPs, disabling accounts, changing incident severity or status, or closing incidents.
+
+For a continuous nonpublishing laboratory run:
+
+```powershell
+& ".\scripts\start_soc_ai_worker.ps1" -DryRun
+```
+
+To validate the self-contained laboratory launcher and dependencies without receiving a queue message:
+
+```powershell
+& ".\scripts\start_soc_ai_worker.ps1" -CheckOnly -DryRun
+```
+
+See [Service Bus worker operations](docs/SERVICE_BUS_WORKER.md) for the authorization matrix, preflight checks, retry policy, persistent paths, and shutdown behavior.

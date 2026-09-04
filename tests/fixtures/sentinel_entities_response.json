@@ -1,0 +1,13 @@
+{
+  "entities": [
+    {"kind": "Ip", "properties": {"address": "198.51.100.25", "resourceId": "/subscriptions/ignored"}},
+    {"kind": "Ip", "properties": {"address": "203.0.113.10", "direction": "Source"}},
+    {"kind": "Ip", "properties": {"address": "192.0.2.8", "role": "Destination"}},
+    {"kind": "Ip", "properties": {"address": "not-an-ip"}},
+    {"kind": "Account", "properties": {"accountName": "synthetic-user", "upnSuffix": "example.invalid", "objectId": "ignored"}},
+    {"kind": "Account", "properties": {"accountName": "email@example.invalid"}},
+    {"kind": "Host", "properties": {"hostName": "synthetic-host", "azureID": "/subscriptions/ignored"}},
+    {"kind": "FileHash", "properties": {"hashValue": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "algorithm": "SHA256"}},
+    {"kind": "AzureResource", "properties": {"resourceId": "/subscriptions/ignored"}}
+  ]
+}

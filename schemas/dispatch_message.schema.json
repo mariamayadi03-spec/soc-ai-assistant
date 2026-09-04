@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soc-ai.local/schemas/dispatch-message.schema.json",
+  "title": "SOC AI Dispatch Message",
+  "description": "Minimal routing and correlation notification; not authoritative security evidence. Timezone-aware timestamps are normalized to UTC by the Pydantic runtime model.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "event_type",
+    "source_playbook",
+    "incident_resource_name",
+    "incident_number",
+    "enqueued_at_utc",
+    "correlation_id",
+    "idempotency_key"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "2.0",
+      "type": "string"
+    },
+    "event_type": {
+      "const": "sentinel.incident.created",
+      "type": "string"
+    },
+    "source_playbook": {
+      "const": "PB-03-Enrich-Threat-Intelligence",
+      "type": "string"
+    },
+    "incident_resource_name": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "incident_number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "enqueued_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlation_id": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "idempotency_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  }
+}

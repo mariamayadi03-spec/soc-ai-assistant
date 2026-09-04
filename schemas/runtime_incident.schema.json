@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soc-ai.local/schemas/runtime-incident.schema.json",
+  "title": "SOC AI Runtime Incident",
+  "description": "Selected Sentinel incident data with in-memory control-plane context.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "incident_resource_name",
+    "incident_number",
+    "workspace_alias",
+    "title",
+    "severity",
+    "status",
+    "created_time_utc",
+    "analytic_rule_resource_names",
+    "accounts",
+    "hosts",
+    "source_ips",
+    "destination_ips",
+    "file_hashes",
+    "evidence",
+    "known_context",
+    "data_limitations"
+  ],
+  "properties": {
+    "incident_resource_name": {
+      "type": "string",
+      "format": "uuid"
+    },
+    "incident_number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "workspace_alias": {
+      "$ref": "#/$defs/shortText"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "description": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "severity": {
+      "enum": ["Informational", "Low", "Medium", "High", "Unknown"]
+    },
+    "status": {
+      "enum": ["New", "Active", "Closed", "Unknown"]
+    },
+    "created_time_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "analytic_rule_resource_names": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "format": "uuid"
+      }
+    },
+    "accounts": {
+      "$ref": "#/$defs/entityArray"
+    },
+    "hosts": {
+      "$ref": "#/$defs/entityArray"
+    },
+    "source_ips": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "destination_ips": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "ip_addresses": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "file_hashes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-fA-F]{32}|[0-9a-fA-F]{40}|[0-9a-fA-F]{64}|[0-9a-fA-F]{128})$"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/runtimeEvidence"
+      }
+    },
+    "known_context": {
+      "$ref": "#/$defs/contextArray"
+    },
+    "data_limitations": {
+      "$ref": "#/$defs/contextArray"
+    }
+  },
+  "$defs": {
+    "shortText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "entityText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "evidenceText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "entityArray": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/entityText"
+      }
+    },
+    "ipValue": {
+      "type": "string",
+      "anyOf": [
+        {"format": "ipv4"},
+        {"format": "ipv6"}
+      ]
+    },
+    "ipArray": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/ipValue"
+      }
+    },
+    "contextArray": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000,
+        "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+      }
+    },
+    "runtimeEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["evidence_id", "source_table", "observation"],
+      "properties": {
+        "evidence_id": {
+          "$ref": "#/$defs/shortText"
+        },
+        "source_table": {
+          "$ref": "#/$defs/shortText"
+        },
+        "event_time_utc": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "observation": {
+          "$ref": "#/$defs/evidenceText"
+        },
+        "source_ip": {
+          "anyOf": [
+            {"$ref": "#/$defs/ipValue"},
+            {"type": "null"}
+          ]
+        },
+        "destination_ip": {
+          "anyOf": [
+            {"$ref": "#/$defs/ipValue"},
+            {"type": "null"}
+          ]
+        },
+        "destination_port": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "device_action": {
+          "anyOf": [
+            {"$ref": "#/$defs/entityText"},
+            {"type": "null"}
+          ]
+        },
+        "commands": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/evidenceText"
+          }
+        },
+        "urls": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/evidenceText"
+          }
+        },
+        "comments": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "$ref": "#/$defs/evidenceText"
+          }
+        }
+      }
+    }
+  }
+}

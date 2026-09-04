@@ -1,0 +1,200 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://soc-ai.local/schemas/sanitized-ai-incident.schema.json",
+  "title": "Sanitized SOC AI Incident",
+  "description": "Minimized incident data authorized for local RAG and model prompts.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "incident_number",
+    "title",
+    "severity",
+    "status",
+    "created_time_utc",
+    "accounts",
+    "hosts",
+    "source_ips",
+    "destination_ips",
+    "file_hashes",
+    "evidence",
+    "known_context",
+    "data_limitations",
+    "quarantine_findings"
+  ],
+  "properties": {
+    "incident_number": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 300,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "description": {
+      "type": ["string", "null"],
+      "minLength": 1,
+      "maxLength": 4000,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "severity": {
+      "enum": ["Informational", "Low", "Medium", "High", "Unknown"]
+    },
+    "status": {
+      "enum": ["New", "Active", "Closed", "Unknown"]
+    },
+    "created_time_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "accounts": {
+      "$ref": "#/$defs/entityArray"
+    },
+    "hosts": {
+      "$ref": "#/$defs/entityArray"
+    },
+    "source_ips": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "destination_ips": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "ip_addresses": {
+      "$ref": "#/$defs/ipArray"
+    },
+    "file_hashes": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "type": "string",
+        "pattern": "^(?:[0-9a-f]{32}|[0-9a-f]{40}|[0-9a-f]{64}|[0-9a-f]{128})$"
+      }
+    },
+    "evidence": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/sanitizedEvidence"
+      }
+    },
+    "known_context": {
+      "$ref": "#/$defs/contextArray"
+    },
+    "data_limitations": {
+      "$ref": "#/$defs/contextArray"
+    },
+    "quarantine_findings": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "$ref": "#/$defs/quarantineFinding"
+      }
+    }
+  },
+  "$defs": {
+    "entityText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "evidenceText": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+    },
+    "entityArray": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/entityText"
+      }
+    },
+    "ipValue": {
+      "type": "string",
+      "anyOf": [
+        {"format": "ipv4"},
+        {"format": "ipv6"}
+      ]
+    },
+    "ipArray": {
+      "type": "array",
+      "maxItems": 100,
+      "items": {
+        "$ref": "#/$defs/ipValue"
+      }
+    },
+    "contextArray": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 1000,
+        "pattern": "^[^\\u0000-\\u001F\\u007F]*$"
+      }
+    },
+    "sanitizedEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["observation"],
+      "properties": {
+        "event_time_utc": {
+          "type": ["string", "null"],
+          "format": "date-time"
+        },
+        "observation": {
+          "$ref": "#/$defs/evidenceText"
+        },
+        "source_ip": {
+          "anyOf": [
+            {"$ref": "#/$defs/ipValue"},
+            {"type": "null"}
+          ]
+        },
+        "destination_ip": {
+          "anyOf": [
+            {"$ref": "#/$defs/ipValue"},
+            {"type": "null"}
+          ]
+        },
+        "destination_port": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "device_action": {
+          "anyOf": [
+            {"$ref": "#/$defs/entityText"},
+            {"type": "null"}
+          ]
+        }
+      }
+    },
+    "quarantineFinding": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["finding_id", "field_path", "reason_code", "text_sha256"],
+      "properties": {
+        "finding_id": {
+          "type": "string",
+          "pattern": "^qi-[0-9a-f]{20}$"
+        },
+        "field_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500
+        },
+        "reason_code": {
+          "const": "PROMPT_INJECTION_INSTRUCTION"
+        },
+        "text_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}
